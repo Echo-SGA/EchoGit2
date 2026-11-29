@@ -1,0 +1,15 @@
+# Build output and scratch
+obj/
+dist/
+*.exe
+*.ilk
+*.pdb
+
+# Development-only captures
+*.png
+
+# Local editor / OS noise
+.vs/
+.vscode/
+Thumbs.db
+Desktop.ini
