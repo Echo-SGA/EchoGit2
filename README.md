@@ -124,6 +124,8 @@ assets/
   EchoGit.ico           application icon (source of truth, never rewritten)
 tools/
   make-icon.ps1         scratch icon generator, writes obj\generated-app.ico
+  create-release.ps1    GitHub Release helper (REST API): publishes the release and
+                        attaches dist\EchoGit2.exe; reads the git credential at runtime
   screenshot.ps1        UI automation/screenshot helper used during development
   desktop-shot.ps1      desktop capture helper for menus and dialogs
 build.ps1 / build.bat   compiler invocation
