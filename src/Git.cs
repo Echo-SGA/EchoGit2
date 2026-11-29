@@ -438,6 +438,58 @@ namespace EchoGit2
             return Run("rm --cached -r -q -- " + Quote(path));
         }
 
+        /// <summary>
+        /// Unmerged index entries for one path: the three stages of a conflict
+        /// (1 = common base, 2 = current side, 3 = incoming side). A missing stage
+        /// means that side deleted the file.
+        /// </summary>
+        public List<int> StageInfo(string path)
+        {
+            List<int> stages = new List<int>();
+            GitResult r = Run("ls-files -u -- " + Quote(path));
+            if (!r.Ok) return stages;
+            foreach (string line in r.Out.Replace("\r", "").Split('\n'))
+            {
+                // Format: "mode hash stage<TAB>path"
+                string[] f = line.Trim().Split(new char[] { ' ', '\t' }, 4);
+                if (f.Length < 4) continue;
+                int stage;
+                if (int.TryParse(f[2], out stage) && stage >= 1 && stage <= 3 && !stages.Contains(stage))
+                    stages.Add(stage);
+            }
+            stages.Sort();
+            return stages;
+        }
+
+        public string StageBlob(string path, int stage, out bool ok)
+        {
+            GitResult r = Run("cat-file blob :" + stage + ":" + Quote(path));
+            ok = r.Ok;
+            return r.Out;
+        }
+
+        public GitResult StageBlobWrite(string path, int stage)
+        {
+            return Run("checkout -- " + stage + " -- " + Quote(path));
+        }
+
+        public GitResult CheckoutSide(string path, bool ours)
+        {
+            return Run((ours ? "checkout --ours -- " : "checkout --theirs -- ") + Quote(path));
+        }
+
+        public GitResult RemovePath(string path)
+        {
+            return Run("rm -f -- " + Quote(path));
+        }
+
+        public string CurrentBranch()
+        {
+            GitResult r = Run("rev-parse --abbrev-ref HEAD");
+            if (!r.Ok) return "";
+            return r.Out.Trim();
+        }
+
         public GitResult Discard(ChangeItem item)
         {
             if (item.Untracked)

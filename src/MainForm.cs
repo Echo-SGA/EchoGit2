@@ -27,7 +27,7 @@ namespace EchoGit2
         private Panel diffPage, historyPage, consolePage, diffHeader, welcome;
         private CardPanel welcomeCard;
         private Label lblRepo, lblRepoPath, lblStatusLeft, lblStatusRight, lblChangesTitle, lblDiffTitle, lblDiffSub, lblCommitHint;
-        private FlatButton btnOpen, btnBranch, btnFetch, btnPull, btnPush, btnRefresh, btnStageAll, btnStage, btnUnstage, btnDiscard, btnCommit;
+        private FlatButton btnOpen, btnBranch, btnFetch, btnPull, btnPush, btnRefresh, btnStageAll, btnStage, btnUnstage, btnDiscard, btnCommit, btnResolve;
         private TabStrip tabs;
         private DarkList changesList, historyList, recentList;
         private DarkTextBox commitBox;
@@ -378,20 +378,12 @@ namespace EchoGit2
             btnDiscard.Click += delegate { DiscardSelected(); };
             diffHeader.Controls.Add(btnDiscard);
 
-            diffHeader.Resize += delegate
-            {
-                int y = (diffHeader.Height - Theme.S(30)) / 2;
-                int x = diffHeader.Width - Theme.S(16);
-                int w = Theme.S(78);
-                btnDiscard.SetBounds(x - w, y, w, Theme.S(30));
-                x -= w + Theme.S(8);
-                btnUnstage.SetBounds(x - Theme.S(86), y, Theme.S(86), Theme.S(30));
-                x -= Theme.S(86) + Theme.S(8);
-                btnStage.SetBounds(x - Theme.S(70), y, Theme.S(70), Theme.S(30));
-                int textW = Math.Max(Theme.S(160), btnStage.Left - Theme.S(32));
-                lblDiffTitle.Width = textW;
-                lblDiffSub.Width = textW;
-            };
+            btnResolve = new FlatButton("Resolve conflict", BtnKind.Primary);
+            btnResolve.Visible = false;
+            btnResolve.Click += delegate { ResolveSelected(); };
+            diffHeader.Controls.Add(btnResolve);
+
+            diffHeader.Resize += delegate { LayoutDiffButtons(); };
 
             diffView = new DiffView();
             diffView.Dock = DockStyle.Fill;
@@ -759,6 +751,9 @@ namespace EchoGit2
             if (changed == 0) s += "   \u00B7   working tree clean";
             else s += "   \u00B7   " + changed + (changed == 1 ? " file changed" : " files changed");
             if (status.StagedCount > 0) s += "   \u00B7   " + status.StagedCount + " staged";
+            int conflicted = 0;
+            foreach (ChangeItem c in status.Items) if (c.Conflicted) conflicted++;
+            if (conflicted > 0) s += "   \u00B7   " + conflicted + " conflicted";
             lblStatusLeft.Text = s;
             if (toastTimer != null && !toastTimer.Enabled) lblStatusRight.Text = defaultStatusRight;
         }
@@ -884,6 +879,7 @@ namespace EchoGit2
                 btnStage.Enabled = false;
                 btnUnstage.Enabled = false;
                 btnDiscard.Enabled = false;
+                LayoutDiffButtons();
                 diffView.ShowMessage("Select a changed file on the left to see its diff here.", Theme.Faint);
                 return;
             }
@@ -893,16 +889,19 @@ namespace EchoGit2
             string path = tag.Item.Path;
             bool staged = tag.Staged;
             bool untracked = tag.Item.Untracked;
+            bool conflicted = tag.Item.Conflicted;
 
             if (switchTab && tabs != null && tabs.Selected != 0) SwitchTab(0);
 
             lblDiffTitle.Text = path;
-            lblDiffSub.Text = staged ? "Staged change" : (untracked ? "Untracked file" : "Unstaged change");
+            if (conflicted) lblDiffSub.Text = "Conflict - pick a side or edit the marked lines";
+            else lblDiffSub.Text = staged ? "Staged change" : (untracked ? "Untracked file" : "Unstaged change");
             if (!string.IsNullOrEmpty(tag.Item.OrigPath)) lblDiffSub.Text += "  \u00B7  renamed from " + tag.Item.OrigPath;
             btnStage.Enabled = !staged;
             btnUnstage.Enabled = staged;
             btnDiscard.Enabled = !staged;
             btnDiscard.Text = untracked ? "Delete" : "Discard";
+            LayoutDiffButtons();
 
             int token = ++diffToken;
             string root = repo;
@@ -913,13 +912,24 @@ namespace EchoGit2
                 g.RepoPath = root;
                 try
                 {
-                    if (staged) text = g.DiffCached(path);
+                    if (conflicted)
+                    {
+                        string full = Path.Combine(root, path.Replace('/', Path.DirectorySeparatorChar));
+                        text = File.Exists(full) ? File.ReadAllText(full) : "";
+                    }
+                    else if (staged) text = g.DiffCached(path);
                     else if (untracked) text = g.DiffUntracked(path);
                     else text = g.DiffWorktree(path);
                 }
                 catch (Exception ex) { text = ex.Message; }
             });
             if (token != diffToken || IsDisposed) return;
+            if (conflicted)
+            {
+                if (ConflictDoc.LooksBinary(text)) diffView.ShowMessage("Binary file conflict - use Resolve conflict to pick a version.", Theme.Faint);
+                else diffView.ShowConflictPreview(text);
+                return;
+            }
             diffView.SetDiff(text);
         }
 

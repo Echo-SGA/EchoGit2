@@ -23,6 +23,8 @@ EchoGit2 is a single small executable that runs out of the box. No installer, no
 - Colored diff view for staged, unstaged and untracked files.
 - Stage, unstage, stage all, discard changes and delete untracked files (with confirmation).
 - Rename detection and conflict markers.
+- Colored conflict blocks in the diff view (blue = your side, red = incoming) and an interactive resolver: **Accept current**, **Accept incoming**, **Keep both**, jump between conflicts, accept-all, or edit the marked lines yourself - the VS Code way. Ctrl+S saves, and the resolved file is staged automatically.
+- Binary conflicts and delete/modify conflicts resolve with one-click whole-file choices (take either version, or keep the file deleted).
 - Right-click actions: open file, reveal in Explorer, copy path.
 
 ### Commits and branches
@@ -114,7 +116,11 @@ src/
                         replace the native ones in the text views
   DiffView.cs           colored RTF diff renderer
   ConsolePanel.cs       interactive shell with streaming I/O and stdin
-  Git.cs                Git client: status v2 -z, log, branches, diffs, show
+  Git.cs                Git client: status v2 -z, log, branches, diffs, show,
+                        unmerged stages (ls-files -u, cat-file blob :N:)
+  ConflictResolver.cs   conflict model: parse, accept sides, restore, save
+  ConflictPaint.cs      shared conflict coloring (blue/red RTF backgrounds)
+  ConflictResolverForm.cs  the interactive resolver dialog
   Dialogs.cs            dark message/prompt dialogs and folder picker
   MainForm.cs           main window, layout, refresh, diff/history tabs, welcome
   MainForm.Actions.cs   stage/commit/branch/remote actions, menus, settings
@@ -133,7 +139,7 @@ build.ps1 / build.bat   compiler invocation
 
 ## Notes and limitations
 
-- Merge conflicts are shown and marked (`U`), but there is no three-way merge editor yet; resolve with the console or your editor.
+- The conflict resolver is a single editable view of the conflicted file (VS Code style); a side-by-side or three-column merge view is not offered yet.
 - Binary files show a summary rather than a rendered diff.
 - Credential prompts are handled by Git for Windows (Git Credential Manager); interactive prompts also work in the console.
 - The UI is system-DPI aware and lays out in scaled pixels; it is designed for 100–200% scaling.

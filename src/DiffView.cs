@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Text;
 using System.Windows.Forms;
@@ -27,6 +28,24 @@ namespace EchoGit2
         public void ShowMessage(string text, Color color)
         {
             Box.Rtf = BuildRtf(new string[] { text }, new int[] { color == Theme.Faint ? 5 : 1 }, 0);
+            AfterSetText();
+        }
+
+        /// <summary>
+        /// Preview of a conflicted worktree file: the conflict blocks tinted blue/red
+        /// the same way the resolver dialog shows them.
+        /// </summary>
+        public void ShowConflictPreview(string fileText)
+        {
+            if (string.IsNullOrEmpty(fileText))
+            {
+                ShowMessage("The file is deleted on one side.", Theme.Faint);
+                return;
+            }
+            string[] raw = fileText.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+            List<string> lines = new List<string>(raw);
+            int[] kind = ConflictPaint.Classify(lines);
+            Box.Rtf = ConflictPaint.BuildRtf(lines, kind, MaxLines);
             AfterSetText();
         }
 

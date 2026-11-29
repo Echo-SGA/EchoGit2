@@ -464,13 +464,62 @@ namespace EchoGit2
             catch { }
         }
 
+        private void LayoutDiffButtons()
+        {
+            if (diffHeader == null || btnStage == null) return;
+            bool conflicted = selChange != null && selChange.Conflicted;
+            int y = (diffHeader.Height - Theme.S(30)) / 2;
+            int x = diffHeader.Width - Theme.S(16);
+            btnResolve.Visible = conflicted;
+            btnStage.Visible = !conflicted;
+            btnUnstage.Visible = !conflicted;
+            btnDiscard.Visible = !conflicted;
+            int textW;
+            if (conflicted)
+            {
+                btnResolve.Size = btnResolve.GetPreferredSize(Size.Empty);
+                btnResolve.SetBounds(x - btnResolve.Width, y, btnResolve.Width, Theme.S(30));
+                textW = Math.Max(Theme.S(160), btnResolve.Left - Theme.S(32));
+            }
+            else
+            {
+                int w = Theme.S(78);
+                btnDiscard.SetBounds(x - w, y, w, Theme.S(30));
+                x -= w + Theme.S(8);
+                btnUnstage.SetBounds(x - Theme.S(86), y, Theme.S(86), Theme.S(30));
+                x -= Theme.S(86) + Theme.S(8);
+                btnStage.SetBounds(x - Theme.S(70), y, Theme.S(70), Theme.S(30));
+                textW = Math.Max(Theme.S(160), btnStage.Left - Theme.S(32));
+            }
+            lblDiffTitle.Width = textW;
+            lblDiffSub.Width = textW;
+        }
+
+        private void ResolveSelected()
+        {
+            ChangeItem item = selChange;
+            if (item == null || !item.Conflicted) return;
+            ConflictResolverForm dlg = new ConflictResolverForm(git, repo, item.Path);
+            DialogResult dr = dlg.ShowDialog(this);
+            dlg.Dispose();
+            if (dr == DialogResult.OK)
+            {
+                Toast("Conflict resolved: " + item.Path, false);
+                RefreshAll(false);
+            }
+        }
+
         private void ShowChangesMenu(Point at)
         {
             ChangeTag tag = SelectedTag();
             if (tag == null) return;
             ChangeItem item = tag.Item;
             DarkMenu m = new DarkMenu();
-            if (tag.Staged)
+            if (item.Conflicted)
+            {
+                m.AddItem("Resolve conflict\u2026", delegate { ResolveSelected(); });
+            }
+            else if (tag.Staged)
             {
                 m.AddItem("Unstage", delegate { UnstageSelected(); });
             }
