@@ -27,7 +27,7 @@ namespace EchoGit2
         private Panel diffPage, historyPage, consolePage, diffHeader, welcome;
         private CardPanel welcomeCard;
         private Label lblRepo, lblRepoPath, lblStatusLeft, lblStatusRight, lblChangesTitle, lblDiffTitle, lblDiffSub, lblCommitHint;
-        private FlatButton btnOpen, btnBranch, btnFetch, btnPull, btnPush, btnRefresh, btnStageAll, btnStage, btnUnstage, btnDiscard, btnCommit, btnResolve;
+        private FlatButton btnOpen, btnHelp, btnBranch, btnFetch, btnPull, btnPush, btnRefresh, btnStageAll, btnStage, btnUnstage, btnDiscard, btnCommit, btnResolve;
         private TabStrip tabs;
         private DarkList changesList, historyList, recentList;
         private DarkTextBox commitBox;
@@ -187,6 +187,10 @@ namespace EchoGit2
             btnOpen = new FlatButton("Open repo", BtnKind.Primary);
             btnOpen.Click += delegate { OpenRepoDialog(); };
             topBar.Controls.Add(btnOpen);
+
+            btnHelp = new FlatButton("Help", BtnKind.Ghost);
+            btnHelp.Click += delegate { ShowHelp(); };
+            topBar.Controls.Add(btnHelp);
 
             topBar.Resize += delegate { LayoutTopBar(); };
 
@@ -540,6 +544,8 @@ namespace EchoGit2
 
             btnOpen.SetBounds(right - Theme.S(98), y, Theme.S(98), h);
             right = btnOpen.Left - Theme.S(8);
+            btnHelp.SetBounds(right - Theme.S(62), y, Theme.S(62), h);
+            right = btnHelp.Left - Theme.S(6);
             btnPush.SetBounds(right - Theme.S(62), y, Theme.S(62), h);
             right = btnPush.Left - Theme.S(6);
             btnPull.SetBounds(right - Theme.S(58), y, Theme.S(58), h);
@@ -580,6 +586,7 @@ namespace EchoGit2
             KeyDown += delegate(object s, KeyEventArgs e)
             {
                 if (e.Control && e.KeyCode == Keys.O) { OpenRepoDialog(); e.Handled = true; }
+                else if (e.KeyCode == Keys.F1) { ShowHelp(); e.Handled = true; }
                 else if (e.KeyCode == Keys.F5) { RefreshAll(true); e.Handled = true; }
                 else if (e.Control && e.KeyCode == Keys.Enter) { Commit(); e.SuppressKeyPress = true; e.Handled = true; }
                 else if (e.Control && e.KeyCode == Keys.D1) { SwitchTab(0); e.Handled = true; }

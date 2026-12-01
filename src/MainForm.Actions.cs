@@ -12,6 +12,7 @@ namespace EchoGit2
     public sealed partial class MainForm
     {
         private int savedSplit;
+        private string helpLang = "";
 
         private static string DataDir
         {
@@ -143,6 +144,7 @@ namespace EchoGit2
                     else if (k == "h") { int h; if (int.TryParse(v, out h) && h > 300) Height = h; }
                     else if (k == "max" && v == "1") WindowState = FormWindowState.Maximized;
                     else if (k == "split") { int d; if (int.TryParse(v, out d)) savedSplit = d; }
+                    else if (k == "helpLang") helpLang = (v == "ru" || v == "en") ? v : "";
                 }
             }
             catch { }
@@ -178,6 +180,7 @@ namespace EchoGit2
                 sb.AppendLine("max=" + (WindowState == FormWindowState.Maximized ? "1" : "0"));
                 try { sb.AppendLine("split=" + split.SplitterDistance); }
                 catch { }
+                sb.AppendLine("helpLang=" + helpLang);
                 File.WriteAllText(SettingsFile, sb.ToString());
             }
             catch { }
@@ -493,6 +496,15 @@ namespace EchoGit2
             }
             lblDiffTitle.Width = textW;
             lblDiffSub.Width = textW;
+        }
+
+        private void ShowHelp()
+        {
+            using (HelpForm f = new HelpForm(helpLang))
+            {
+                f.ShowDialog(this);
+                helpLang = f.Language;
+            }
         }
 
         private void ResolveSelected()

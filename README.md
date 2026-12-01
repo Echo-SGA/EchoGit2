@@ -1,6 +1,6 @@
 # EchoGit2
 
-**Version 1.0.0** — a fast, friendly, dark-themed Git client for Windows, with a real interactive Git console.
+**Version 1.1.0** — a fast, friendly, dark-themed Git client for Windows, with a real interactive Git console.
 
 EchoGit2 is a single small executable that runs out of the box. No installer, no runtime to download, no Electron, no browser engine. It uses the .NET Framework 4.8 that ships with Windows 10 and 11, and drives the `git` you already have installed.
 
@@ -50,6 +50,10 @@ EchoGit2 is a single small executable that runs out of the box. No installer, no
 - Push automatically sets the upstream (`-u origin <branch>`) the first time.
 - Ahead/behind counts and upstream name in the status bar.
 
+### Help
+- Built-in Git guide behind the **Help** button (or `F1`): a chapter list on the left, a readable page in the center, and a diagram on the right. Covers what Git is, the everyday loop, status badges, staging, commits, branches, conflict resolution, remotes, undo/recovery, console tips, shortcuts, FAQ, safety rules, and a four-chapter command reference covering the everyday and plumbing commands.
+- Full guide in **English and Russian**, switchable inside the Help window; the selected language is remembered.
+
 ### App
 - Dark title bar on Windows 10/11, with the version shown in the title.
 - Welcome screen with recent repositories (double-click to open), Open button and drag-and-drop support.
@@ -94,6 +98,7 @@ dist\EchoGit2.exe "C:\path\to\repo"
 | Shortcut | Action |
 | --- | --- |
 | `Ctrl+O` | Open a repository |
+| `F1` | Open the built-in Git guide (English/Russian) |
 | `F5` | Refresh status, history and branches |
 | `Ctrl+Enter` | Commit |
 | `Ctrl+1` / `Ctrl+2` / `Ctrl+3` | Diff / History / Console tab |
@@ -121,10 +126,13 @@ src/
   ConflictResolver.cs   conflict model: parse, accept sides, restore, save
   ConflictPaint.cs      shared conflict coloring (blue/red RTF backgrounds)
   ConflictResolverForm.cs  the interactive resolver dialog
+  HelpForm.cs           built-in bilingual Git guide window (chapters + page)
+  HelpText.cs           all English/Russian guide text and captions
+  HelpVisual.cs         hand-drawn GDI+ diagrams for the guide
   Dialogs.cs            dark message/prompt dialogs and folder picker
   MainForm.cs           main window, layout, refresh, diff/history tabs, welcome
   MainForm.Actions.cs   stage/commit/branch/remote actions, menus, settings
-  AssemblyInfo.cs       file version 1.0.0.0
+  AssemblyInfo.cs       file version 1.1.0.0
   app.manifest          DPI awareness, long paths, supported OS
 assets/
   EchoGit.ico           application icon (source of truth, never rewritten)

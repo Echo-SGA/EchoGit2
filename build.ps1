@@ -87,6 +87,7 @@ $cscArgs = @(
     "/optimize+",
     "/platform:anycpu",
     "/utf8output",
+    "/codepage:65001",
     "/win32manifest:$manifest",
     "/out:$(Join-Path $outDir 'EchoGit2.exe')",
     "/reference:System.dll",
