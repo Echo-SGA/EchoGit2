@@ -174,11 +174,13 @@ pub fn filtered_indices(
                 .cmp(&branches[*b].timestamp)
                 .then_with(|| branches[*a].name.cmp(&branches[*b].name))
         }),
-        BranchSort::Author => rows.sort_by(|a, b| {
-            author_label(&branches[*a])
-                .to_lowercase()
-                .cmp(&author_label(&branches[*b]).to_lowercase())
-                .then_with(|| branches[*a].name.cmp(&branches[*b].name))
+        BranchSort::Author => rows.sort_by_cached_key(|a| {
+            // Decorate once per row instead of lowercasing both labels on
+            // every comparison.
+            (
+                author_label(&branches[*a]).to_lowercase(),
+                branches[*a].name.clone(),
+            )
         }),
         BranchSort::Name => rows.sort_by(|a, b| branches[*a].name.cmp(&branches[*b].name)),
     }
@@ -253,6 +255,8 @@ pub struct BranchInspector {
     branches: Vec<BranchInfo>,
     rows: Vec<usize>,
     authors: Vec<AuthorEntry>,
+    /// Cached count of branches authored by the configured identity.
+    mine: usize,
     my_name: String,
     my_email: String,
     my_key: String,
@@ -294,6 +298,7 @@ impl BranchInspector {
             branches,
             rows: Vec::new(),
             authors: Vec::new(),
+            mine: 0,
             my_name,
             my_email,
             my_key,
@@ -321,6 +326,11 @@ impl BranchInspector {
 
     fn recompute_authors(&mut self) {
         self.authors = authors_of(&self.branches);
+        self.mine = self
+            .branches
+            .iter()
+            .filter(|b| is_user_branch(b, &self.my_name, &self.my_email))
+            .count();
     }
 
     fn recompute_rows(&mut self) {
@@ -347,10 +357,7 @@ impl BranchInspector {
     }
 
     fn mine_count(&self) -> usize {
-        self.branches
-            .iter()
-            .filter(|b| is_user_branch(b, &self.my_name, &self.my_email))
-            .count()
+        self.mine
     }
 
     fn active_author_label(&self) -> Option<String> {

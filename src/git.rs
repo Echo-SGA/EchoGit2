@@ -352,11 +352,8 @@ impl GitClient {
             st.branch = "?".into();
             return st;
         }
-        let parts: Vec<&str> = r.out.split('\0').collect();
-        let mut i = 0;
-        while i < parts.len() {
-            let t = parts[i];
-            i += 1;
+        let mut parts = r.out.split('\0');
+        while let Some(t) = parts.next() {
             if t.is_empty() {
                 continue;
             }
@@ -399,10 +396,10 @@ impl GitClient {
             if kind == '1' {
                 let f = split_n(t, ' ', 9);
                 if f.len() >= 9 {
-                    let xy: Vec<char> = f[1].chars().collect();
+                    let mut xy = f[1].chars();
                     st.items.push(ChangeItem {
-                        x: xy.first().copied().unwrap_or('.'),
-                        y: xy.get(1).copied().unwrap_or('.'),
+                        x: xy.next().unwrap_or('.'),
+                        y: xy.next().unwrap_or('.'),
                         path: f[8].to_string(),
                         ..Default::default()
                     });
@@ -412,17 +409,11 @@ impl GitClient {
             if kind == '2' {
                 let f = split_n(t, ' ', 10);
                 if f.len() >= 10 {
-                    let xy: Vec<char> = f[1].chars().collect();
-                    let orig = if i < parts.len() {
-                        let p = parts[i].to_string();
-                        i += 1;
-                        p
-                    } else {
-                        String::new()
-                    };
+                    let mut xy = f[1].chars();
+                    let orig = parts.next().unwrap_or_default().to_string();
                     st.items.push(ChangeItem {
-                        x: xy.first().copied().unwrap_or('.'),
-                        y: xy.get(1).copied().unwrap_or('.'),
+                        x: xy.next().unwrap_or('.'),
+                        y: xy.next().unwrap_or('.'),
                         path: f[9].to_string(),
                         orig_path: orig,
                     });
@@ -452,7 +443,8 @@ impl GitClient {
         if !r.ok() || r.out.trim().is_empty() {
             return list;
         }
-        for line in r.out.replace('\r', "").split('\n') {
+        for line in r.out.split('\n') {
+            let line = line.trim_end_matches('\r');
             if line.is_empty() {
                 continue;
             }
@@ -471,13 +463,27 @@ impl GitClient {
         list
     }
 
+    /// Current HEAD commit, or `None` in an unborn branch.
+    pub fn head_hash(&self) -> Option<String> {
+        let r = self.run("rev-parse --verify HEAD");
+        if !r.ok() {
+            return None;
+        }
+        let hash = r.out.trim();
+        if hash.is_empty() {
+            None
+        } else {
+            Some(hash.to_string())
+        }
+    }
+
     pub fn get_branches(&self) -> Vec<String> {
         let mut list = Vec::new();
         let r = self.run("for-each-ref --sort=-committerdate --format=%(refname:short) refs/heads");
         if !r.ok() {
             return list;
         }
-        for line in r.out.replace('\r', "").split('\n') {
+        for line in r.out.split('\n') {
             let s = line.trim();
             if !s.is_empty() {
                 list.push(s.to_string());
@@ -566,7 +572,7 @@ impl GitClient {
         if !r.ok() {
             return Vec::new();
         }
-        for line in r.out.replace('\r', "").split('\n') {
+        for line in r.out.split('\n') {
             let f: Vec<&str> = line.trim().splitn(4, |c| c == ' ' || c == '\t').collect();
             if f.len() < 4 {
                 continue;
@@ -628,7 +634,8 @@ impl GitClient {
 /// Parse the NUL-separated `for-each-ref` output used by [`GitClient::get_branch_details`].
 pub fn parse_branches(output: &str, current: &str) -> Vec<BranchInfo> {
     let mut list = Vec::new();
-    for line in output.replace('\r', "").split('\n') {
+    for line in output.split('\n') {
+        let line = line.trim_end_matches('\r');
         if line.trim().is_empty() {
             continue;
         }

@@ -567,6 +567,7 @@ fn git_workflow_status_diff_commit_stage_discard() {
     assert_eq!(log[0].subject, "first commit");
     assert!(!log[0].hash.is_empty());
     assert!(!log[0].short.is_empty());
+    assert_eq!(git.head_hash().as_deref(), Some(log[0].hash.as_str()));
 
     assert!(git.get_branches().iter().any(|b| b == &branch));
     assert!(git.show_commit(&log[0].hash).contains("first commit"));
@@ -620,6 +621,7 @@ fn git_unstage_works_before_first_commit() {
     let repo = TempRepo::new("unstage-empty");
     init_repo(&repo);
     let git = repo.git();
+    assert_eq!(git.head_hash(), None, "unborn branch has no HEAD");
     repo.write("first.txt", "a\n");
     assert!(git.stage("first.txt").ok());
     assert!(find(&git.get_status(), "first.txt").staged());
@@ -672,6 +674,20 @@ fn parse_branches_marks_current_and_skips_symrefs() {
     assert_eq!(list[1].name, "origin/feature");
     assert!(list[1].is_remote);
     assert!(!list[1].is_current);
+}
+
+#[test]
+fn parse_branches_accepts_crlf_output() {
+    let out = concat!(
+        "main\0refs/heads/main\0aaa1111\0Alice\0<alice@example.com>\01700000000\03 days ago\0initial\0\r\n",
+        "origin/feature\0refs/remotes/origin/feature\0ccc3333\0Bob\0<bob@example.com>\01500000000\0last week\0work in progress\0\r\n",
+    );
+    let list = git::parse_branches(out, "main");
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0].name, "main");
+    assert_eq!(list[0].when, "3 days ago");
+    assert_eq!(list[0].subject, "initial");
+    assert_eq!(list[1].subject, "work in progress");
 }
 
 #[test]

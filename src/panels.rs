@@ -300,17 +300,8 @@ impl EchoApp {
     }
 
     fn changes_list(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let rows = self.change_rows.clone();
         let view_h = { let v = self.changes.view_h.get(); if v <= 0.0 { 500.0 } else { v } };
-        let total = rows.len();
-        let mut offsets = Vec::with_capacity(total + 1);
-        let mut y = 0.0f32;
-        for r in &rows {
-            offsets.push(y);
-            y += if r.is_header() { HEAD } else { ROW };
-        }
-        offsets.push(y);
-        let content_h = y;
+        let content_h = self.change_offsets.last().copied().unwrap_or(0.0);
         self.changes.content_h = content_h;
         let scroll = self.changes.scroll.clamp(0.0, (content_h - view_h).max(0.0));
         self.changes.scroll = scroll;
@@ -353,7 +344,7 @@ impl EchoApp {
                 }),
             );
 
-        if rows.is_empty() {
+        if self.change_rows.is_empty() {
             container = container.child(
                 div()
                     .absolute()
@@ -370,8 +361,8 @@ impl EchoApp {
             );
         }
 
-        for (i, row) in rows.iter().enumerate() {
-            let top = offsets[i] - scroll;
+        for (i, row) in self.change_rows.iter().enumerate() {
+            let top = self.change_offsets.get(i).copied().unwrap_or(0.0) - scroll;
             let h = if row.is_header() { HEAD } else { ROW };
             if top + h < 0.0 || top > view_h {
                 continue;
@@ -395,7 +386,7 @@ impl EchoApp {
                     );
                 }
                 ChangeRow::Item { path, name, dir, badge, color, staged, .. } => {
-                    let row_el = self.change_row_el(i, name, dir, *badge, *color, selected, cx);
+                    let row_el = Self::change_row_el(i, name, dir, *badge, *color, selected);
                     container = container.child(
                         div()
                             .absolute()
@@ -435,16 +426,13 @@ impl EchoApp {
 
     #[allow(clippy::too_many_arguments)]
     fn change_row_el(
-        &mut self,
         idx: usize,
         name: &str,
         dir: &str,
         badge: char,
         color: u32,
         selected: bool,
-        cx: &mut Context<Self>,
     ) -> Div {
-        let _ = (idx, cx);
         let chip = div()
             .w(px(18.0))
             .h(px(18.0))
@@ -1356,7 +1344,7 @@ impl EchoApp {
     }
     fn bar_content_h(&self, id: u8) -> f32 {
         match id {
-            0 => self.change_rows.iter().map(|r| if r.is_header() { HEAD } else { ROW }).sum(),
+            0 => self.change_offsets.last().copied().unwrap_or(0.0),
             1 => self.commits.len() as f32 * 32.0,
             2 => self.diff.content_h(),
             3 => self.commit_diff.content_h(),

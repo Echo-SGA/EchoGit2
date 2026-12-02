@@ -21,6 +21,9 @@ gpui_kit::actions!([CompleteSuggestion]);
 
 // ---------------------------------------------------------------- models
 
+pub(crate) const CHANGE_ROW_H: f32 = 30.0;
+pub(crate) const CHANGE_HEAD_H: f32 = 28.0;
+
 #[derive(Clone, Debug)]
 pub enum ChangeRow {
     Header(String),
@@ -327,6 +330,8 @@ pub struct EchoApp {
     pub repo: Option<String>,
     pub status: Option<RepoStatus>,
     pub commits: Vec<CommitInfo>,
+    /// Last loaded HEAD; history only reloads when this changes.
+    pub head: Option<String>,
     pub branches: Vec<String>,
     pub git_version: String,
     pub tab: usize,
@@ -337,6 +342,7 @@ pub struct EchoApp {
     pub default_status_right: String,
 
     pub change_rows: Vec<ChangeRow>,
+    pub change_offsets: Vec<f32>,
     pub changes: ListState,
     pub sel_change: Option<usize>,
     pub history: ListState,
@@ -349,6 +355,7 @@ pub struct EchoApp {
     pub amend: bool,
 
     pub diff: DocView,
+    pub diff_key: Option<(String, bool, bool, bool)>,
     pub commit_diff: DocView,
     pub conflict_preview: Option<ConflictDoc>,
 
@@ -390,6 +397,7 @@ impl EchoApp {
             repo: None,
             status: None,
             commits: Vec::new(),
+            head: None,
             branches: Vec::new(),
             git_version,
             tab: 0,
@@ -399,6 +407,7 @@ impl EchoApp {
             toast_seq: 0,
             default_status_right: String::new(),
             change_rows: Vec::new(),
+            change_offsets: Vec::new(),
             changes: ListState::default(),
             sel_change: None,
             history: ListState::default(),
@@ -409,6 +418,7 @@ impl EchoApp {
             commit_edit: TextEdit::default(),
             amend: false,
             diff: DocView::message("Select a changed file to view its diff.", MUTED),
+            diff_key: None,
             commit_diff: DocView::message("Select a commit to see its details.", MUTED),
             conflict_preview: None,
             console: Console::default(),
@@ -542,6 +552,10 @@ impl EchoApp {
         self.refresh_recent();
         self.console.work_dir = root.clone();
         self.console.banner();
+        self.head = None;
+        self.change_rows.clear();
+        self.change_offsets.clear();
+        self.diff_key = None;
         self.sel_change = None;
         self.diff = DocView::message("Select a changed file to view its diff.", MUTED);
         self.commit_diff = DocView::message("Select a commit to see its details.", MUTED);
@@ -611,19 +625,35 @@ impl EchoApp {
             self.set_working(true, Some("Refreshing\u{2026}".into()), cx);
         }
         let token_git = self.ensure_git();
+        let known_head = self.head.clone();
+        // A manual refresh should also refresh relative commit dates even when
+        // HEAD has not moved; background refreshes reuse the cached history.
+        let force_history = show_busy;
         cx.spawn(async move |this, cx| {
-            let (st, log, br) = cx
+            let (st, head, log, br) = cx
                 .background_executor()
                 .spawn(async move {
-                    // Status, history and branches are independent read-only
-                    // queries; run them together instead of back to back.
+                    // Resolve HEAD first, then run the read-only queries that
+                    // follow it in parallel. History is skipped entirely when
+                    // HEAD is unchanged, which is the common case after
+                    // staging, unstaging and working-tree edits.
+                    let head = token_git.head_hash();
+                    // First load in an empty repo has no HEAD yet, so always
+                    // take one history snapshot there.
+                    let need_log =
+                        force_history || known_head.is_none() || head != known_head;
                     std::thread::scope(|scope| {
                         let status = scope.spawn(|| token_git.get_status());
-                        let log = scope.spawn(|| token_git.get_log(250));
                         let branches = scope.spawn(|| token_git.get_branches());
+                        let log = if need_log {
+                            Some(scope.spawn(|| token_git.get_log(250)))
+                        } else {
+                            None
+                        };
                         (
                             status.join().unwrap_or_default(),
-                            log.join().unwrap_or_default(),
+                            head,
+                            log.map(|handle| handle.join().unwrap_or_default()),
                             branches.join().unwrap_or_default(),
                         )
                     })
@@ -633,11 +663,17 @@ impl EchoApp {
                 if this.repo.as_deref() != Some(root.as_str()) {
                     return;
                 }
+                let history_changed = log.is_some();
                 this.status = Some(st);
-                this.commits = log;
+                this.head = head;
+                if let Some(log) = log {
+                    this.commits = log;
+                }
                 this.branches = br;
-                this.populate_changes(cx);
-                this.populate_history(cx);
+                this.populate_changes(show_busy, cx);
+                if history_changed {
+                    this.populate_history(cx);
+                }
                 if show_busy {
                     this.set_working(false, None, cx);
                     this.toast("Up to date", false, cx);
@@ -650,34 +686,59 @@ impl EchoApp {
         .detach();
     }
 
-    pub fn populate_changes(&mut self, cx: &mut Context<Self>) {
-        let mut rows = Vec::new();
-        let mut staged = 0;
-        let mut unstaged = 0;
+    pub fn populate_changes(&mut self, force_diff: bool, cx: &mut Context<Self>) {
+        // Build both sections from a single scan of the status entries. An
+        // entry can be both staged and unstaged (partially staged file), so it
+        // may legitimately appear in both lists, matching the old behaviour.
+        let mut staged_rows: Vec<ChangeRow> = Vec::new();
+        let mut unstaged_rows: Vec<ChangeRow> = Vec::new();
         if let Some(st) = &self.status {
-            staged = st.items.iter().filter(|c| c.staged()).count();
-            unstaged = st.items.iter().filter(|c| c.unstaged() || c.untracked()).count();
-            if staged > 0 {
-                rows.push(ChangeRow::Header(format!("Staged  \u{00b7}  {staged}")));
-                for c in st.items.iter().filter(|c| c.staged()) {
-                    rows.push(Self::change_row(c, true));
+            for c in &st.items {
+                if c.staged() {
+                    staged_rows.push(Self::change_row(c, true));
                 }
-            }
-            if unstaged > 0 {
-                rows.push(ChangeRow::Header(format!("Changes  \u{00b7}  {unstaged}")));
-                for c in st.items.iter().filter(|c| c.unstaged() || c.untracked()) {
-                    rows.push(Self::change_row(c, false));
+                if c.unstaged() || c.untracked() {
+                    unstaged_rows.push(Self::change_row(c, false));
                 }
             }
         }
+        let mut rows = Vec::with_capacity(staged_rows.len() + unstaged_rows.len() + 2);
+        if !staged_rows.is_empty() {
+            rows.push(ChangeRow::Header(format!(
+                "Staged  \u{00b7}  {}",
+                staged_rows.len()
+            )));
+            rows.extend(staged_rows);
+        }
+        if !unstaged_rows.is_empty() {
+            rows.push(ChangeRow::Header(format!(
+                "Changes  \u{00b7}  {}",
+                unstaged_rows.len()
+            )));
+            rows.extend(unstaged_rows);
+        }
+        // Cache row offsets once per status update instead of walking the
+        // whole change list on every scroll/repaint frame.
+        let mut offsets = Vec::with_capacity(rows.len() + 1);
+        let mut y = 0.0f32;
+        for row in &rows {
+            offsets.push(y);
+            y += if row.is_header() {
+                CHANGE_HEAD_H
+            } else {
+                CHANGE_ROW_H
+            };
+        }
+        offsets.push(y);
         let old_uid = self
             .sel_change
             .and_then(|i| self.change_rows.get(i))
             .map(|r| r.uid());
         self.change_rows = rows;
+        self.change_offsets = offsets;
         self.sel_change = old_uid.and_then(|uid| self.change_rows.iter().position(|r| r.uid() == uid && !r.is_header()));
         self.changes.scroll = 0.0;
-        self.show_selected_diff(false, false, cx);
+        self.show_selected_diff(false, force_diff, cx);
     }
 
     fn change_row(c: &ChangeItem, staged: bool) -> ChangeRow {
@@ -730,8 +791,8 @@ impl EchoApp {
     // ------------------------------------------------------------ selection / diffs
 
     pub fn show_selected_diff(&mut self, switch_tab: bool, force: bool, cx: &mut Context<Self>) {
-        let _ = force;
         let Some(idx) = self.sel_change else {
+            self.diff_key = None;
             self.diff = DocView::message("Select a changed file on the left to see its diff here.", MUTED);
             return;
         };
@@ -740,6 +801,14 @@ impl EchoApp {
         if switch_tab && self.tab != 0 {
             self.tab = 0;
         }
+        // A background refresh only needs to re-run the diff when the file or
+        // its staged/untracked/conflict state changed. Explicit refreshes and
+        // selection changes still force it.
+        let key = (path.clone(), staged, untracked, conflicted);
+        if !force && self.diff_key.as_ref() == Some(&key) {
+            return;
+        }
+        self.diff_key = Some(key);
         let Some(root) = self.repo.clone() else { return };
         let git = self.ensure_git();
         let path2 = path.clone();
@@ -1530,11 +1599,12 @@ impl EchoApp {
         while i >= 0 && (i as usize) < n {
             if !self.change_rows[i as usize].is_header() {
                 self.sel_change = Some(i as usize);
-                let mut y = 0.0f32;
-                for r in self.change_rows.iter().take(i as usize) {
-                    y += if r.is_header() { 28.0 } else { 30.0 };
-                }
-                let h = if self.change_rows[i as usize].is_header() { 28.0 } else { 30.0 };
+                let y = self
+                    .change_offsets
+                    .get(i as usize)
+                    .copied()
+                    .unwrap_or(0.0);
+                let h = if self.change_rows[i as usize].is_header() { CHANGE_HEAD_H } else { CHANGE_ROW_H };
                 let vh = self.changes.view_h.get().max(100.0);
                 if y < self.changes.scroll {
                     self.changes.scroll = y;
