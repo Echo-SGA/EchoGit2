@@ -3,6 +3,18 @@
 All notable changes to EchoGit2 are documented here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.2.2] - 2026-12-02
+
+### Added
+
+- Delayed tooltips on buttons and checkboxes. Resting the pointer for 700 ms
+  shows a small themed bubble describing the action, so glyph buttons such as
+  refresh and the conflict arrows are no longer a guessing game.
+- The **Amend last commit** checkbox explains itself: it adds the staged
+  changes to the previous commit instead of creating a new one.
+- The conflict resolver's **Stage after saving** checkbox also has an
+  explanation.
+
 ## [1.2.1] - 2026-12-02
 
 ### Fixed
@@ -80,6 +92,7 @@ self-contained executable.
 - Welcome screen with recent repositories and drag-and-drop.
 - Window size, splitter position and last repository persistence.
 
+[1.2.2]: https://github.com/Echo-SGA/EchoGit2/compare/v1.2.1...v1.2.2
 [1.2.1]: https://github.com/Echo-SGA/EchoGit2/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/Echo-SGA/EchoGit2/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/Echo-SGA/EchoGit2/compare/v1.0.0...v1.1.0
