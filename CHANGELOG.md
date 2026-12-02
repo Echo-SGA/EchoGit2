@@ -3,6 +3,26 @@
 All notable changes to EchoGit2 are documented here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.4.1] - 2026-12-02
+
+### Added
+
+- Animated loading feedback. While a refresh, git action or long console
+  command is running, a thin accent sweep moves along the bottom of the top bar
+  and breathing dots appear next to the working status text.
+- Menus and popups now fade in with a subtle downward drift: context menus, the
+  branch inspector's author picker, console suggestions, and the conflict
+  resolver menu.
+- Opening a repository shows the loading indicator while the first status,
+  history and branch queries run.
+
+### Changed
+
+- The branch inspector reloads in the background, keeping the window
+  responsive and showing a small loader in its toolbar.
+- Loading animations run at the display's native frame rate instead of a
+  30 fps cap, and still honour the system reduced-motion setting.
+
 ## [1.4.0] - 2026-12-02
 
 ### Changed
@@ -145,6 +165,7 @@ self-contained executable.
 - Welcome screen with recent repositories and drag-and-drop.
 - Window size, splitter position and last repository persistence.
 
+[1.4.1]: https://github.com/Echo-SGA/EchoGit2/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/Echo-SGA/EchoGit2/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/Echo-SGA/EchoGit2/compare/v1.2.2...v1.3.0
 [1.2.2]: https://github.com/Echo-SGA/EchoGit2/compare/v1.2.1...v1.2.2
