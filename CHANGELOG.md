@@ -3,6 +3,15 @@
 All notable changes to EchoGit2 are documented here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.2.1] - 2026-12-02
+
+### Fixed
+
+- Tab in the console now completes the highlighted suggestion. The GPUI base
+  layer binds Tab to focus traversal in its `Root` context, which consumed the
+  key before the app's key listener ran; completion is now bound to an app
+  action in a deeper `EchoGit` key context.
+
 ## [1.2.0] - 2026-12-02
 
 EchoGit2 is now a native Rust application built directly on GPUI, the same UI
@@ -71,6 +80,7 @@ self-contained executable.
 - Welcome screen with recent repositories and drag-and-drop.
 - Window size, splitter position and last repository persistence.
 
+[1.2.1]: https://github.com/Echo-SGA/EchoGit2/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/Echo-SGA/EchoGit2/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/Echo-SGA/EchoGit2/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/Echo-SGA/EchoGit2/releases/tag/v1.0.0

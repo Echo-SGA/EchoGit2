@@ -1,6 +1,6 @@
 [package]
 name = "echogit"
-version = "1.2.0"
+version = "1.2.1"
 edition = "2021"
 description = "EchoGit2 - a small, fast, dark Git client for Windows"
 license = "MIT"
