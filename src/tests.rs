@@ -672,12 +672,54 @@ fn branch_filter_matches_name_author_and_subject() {
 }
 
 #[test]
+fn github_login_parses_noreply_addresses() {
+    assert_eq!(
+        branches::github_login("12345+sxrrry@users.noreply.github.com").as_deref(),
+        Some("sxrrry")
+    );
+    assert_eq!(
+        branches::github_login("octocat@users.noreply.github.com").as_deref(),
+        Some("octocat")
+    );
+    assert_eq!(branches::github_login("alice@example.com"), None);
+    assert_eq!(branches::github_login(""), None);
+
+    assert_eq!(
+        branches::identity_key("Sorrry", "12345+sxrrry@users.noreply.github.com"),
+        "sxrrry"
+    );
+    assert_eq!(
+        branches::identity_key("Sorrry", "Sorrry@Example.com"),
+        "sorrry@example.com"
+    );
+    assert_eq!(branches::identity_key("Sorrry", ""), "sorrry");
+}
+
+#[test]
 fn branch_filter_restricts_to_a_single_author() {
     let list = vec![
-        sample_branch("main", "Alice", "alice@x", 300, "release prep"),
-        sample_branch("feature/login", "Bob", "bob@x", 100, "add login form"),
-        sample_branch("bob/experiment", "Bob", "bob@x", 200, "try things"),
-        sample_branch("fix/crash", "Carol", "carol@x", 150, "repair crash"),
+        sample_branch(
+            "main",
+            "Alice",
+            "11+alice@users.noreply.github.com",
+            300,
+            "release prep",
+        ),
+        sample_branch(
+            "feature/login",
+            "Bob",
+            "22+bob@users.noreply.github.com",
+            100,
+            "add login form",
+        ),
+        sample_branch(
+            "bob/experiment",
+            "Robert",
+            "22+bob@users.noreply.github.com",
+            200,
+            "try things",
+        ),
+        sample_branch("fix/crash", "Carol", "carol@example.com", 150, "repair crash"),
     ];
     let by = |author: Option<&str>| {
         branches::filtered_indices(&list, "", author, BranchSort::Name, false)
@@ -685,9 +727,12 @@ fn branch_filter_restricts_to_a_single_author() {
             .map(|i| list[i].name.clone())
             .collect::<Vec<_>>()
     };
-    assert_eq!(by(Some("Bob")), vec!["bob/experiment", "feature/login"]);
+    // Both Bob and Robert share the noreply login `bob`, so one filter finds
+    // both branches even though their display names differ.
     assert_eq!(by(Some("bob")), vec!["bob/experiment", "feature/login"]);
-    assert_eq!(by(Some("Carol")), vec!["fix/crash"]);
+    assert_eq!(by(Some("BOB")), vec!["bob/experiment", "feature/login"]);
+    assert_eq!(by(Some("alice")), vec!["main"]);
+    assert_eq!(by(Some("carol@example.com")), vec!["fix/crash"]);
     assert_eq!(by(Some("Nobody")), Vec::<String>::new());
     assert_eq!(by(None).len(), 4);
 }
@@ -695,20 +740,45 @@ fn branch_filter_restricts_to_a_single_author() {
 #[test]
 fn author_list_is_unique_sorted_and_counted() {
     let list = vec![
-        sample_branch("a", "Carol", "c@x", 1, ""),
-        sample_branch("b", "alice", "a@x", 2, ""),
-        sample_branch("c", "Bob", "b@x", 3, ""),
-        sample_branch("d", "Bob", "b@x", 4, ""),
-        sample_branch("e", "", "", 5, ""),
-        sample_branch("f", "  ", "", 6, ""),
+        sample_branch(
+            "a",
+            "Old Alice",
+            "1+alice@users.noreply.github.com",
+            1,
+            "",
+        ),
+        sample_branch(
+            "b",
+            "Alice A.",
+            "1+alice@users.noreply.github.com",
+            2,
+            "",
+        ),
+        sample_branch("c", "Bob", "bob@example.com", 3, ""),
+        sample_branch("d", "Robert", "bob@example.com", 4, ""),
+        sample_branch("e", "Carol", "carol@example.com", 5, ""),
+        sample_branch("f", "", "", 6, ""),
+        sample_branch("g", "  ", "", 7, ""),
     ];
     let authors = branches::authors_of(&list);
     assert_eq!(
         authors,
         vec![
-            ("alice".to_string(), 1),
-            ("Bob".to_string(), 2),
-            ("Carol".to_string(), 1),
+            branches::AuthorEntry {
+                key: "alice".into(),
+                label: "alice".into(),
+                count: 2,
+            },
+            branches::AuthorEntry {
+                key: "bob@example.com".into(),
+                label: "Bob".into(),
+                count: 2,
+            },
+            branches::AuthorEntry {
+                key: "carol@example.com".into(),
+                label: "Carol".into(),
+                count: 1,
+            },
         ]
     );
 }
@@ -716,9 +786,29 @@ fn author_list_is_unique_sorted_and_counted() {
 #[test]
 fn branch_sort_orders_by_update_author_and_name() {
     let list = vec![
-        sample_branch("main", "Alice", "alice@x", 300, "a"),
-        sample_branch("feature/login", "Bob", "bob@x", 100, "b"),
-        sample_branch("fix/crash", "Carol", "carol@x", 200, "c"),
+        // Display names are deliberately out of order; the Author sort must
+        // follow the GitHub logins instead.
+        sample_branch(
+            "main",
+            "Zed",
+            "1+alice@users.noreply.github.com",
+            300,
+            "a",
+        ),
+        sample_branch(
+            "feature/login",
+            "Alice",
+            "2+bob@users.noreply.github.com",
+            100,
+            "b",
+        ),
+        sample_branch(
+            "fix/crash",
+            "Bob",
+            "3+carol@users.noreply.github.com",
+            200,
+            "c",
+        ),
     ];
     let order = |sort: BranchSort, desc: bool| {
         branches::filtered_indices(&list, "", None, sort, desc)

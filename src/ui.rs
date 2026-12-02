@@ -58,7 +58,7 @@ fn control_tip(id: &ElementId, label: &SharedString) -> SharedString {
         "branch-close" => "Close the branch inspector",
         "branch-refresh" => "Reload the branch list",
         "branch-sort-updated" => "Sort branches by last update",
-        "branch-sort-author" => "Sort branches by author",
+        "branch-sort-author" => "Sort branches by author (GitHub login)",
         "branch-sort-name" => "Sort branches by name",
         "branch-author" => "Show branches by a single author",
         "btn-stage-all" => "Stage all changes",

@@ -13,6 +13,12 @@ All notable changes to EchoGit2 are documented here. Versions follow
   update, author or name, and highlights branches authored by you. An author
   dropdown restricts the list to a single author, and the list has a draggable
   scrollbar. Double-click or press Enter to switch, Esc to close.
+- Author identities in the branch inspector now come from the GitHub login in
+  `users.noreply.github.com` commit emails, so one person changing their
+  display name no longer appears as several authors. The Author sort and the
+  author dropdown follow that login.
+- The branch inspector's author picker scrolls on its own; wheeling over it no
+  longer scrolls the branch list underneath.
 
 ### Fixed
 

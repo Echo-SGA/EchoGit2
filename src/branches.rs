@@ -3,7 +3,7 @@
 //! by the current user.
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
 
@@ -50,19 +50,87 @@ pub fn is_user_branch(branch: &BranchInfo, my_name: &str, my_email: &str) -> boo
     !my_name.trim().is_empty() && branch.author.trim().eq_ignore_ascii_case(my_name.trim())
 }
 
-/// Unique branch authors with their branch counts, sorted by name.
-pub fn authors_of(branches: &[BranchInfo]) -> Vec<(String, usize)> {
-    let mut map: BTreeMap<String, (String, usize)> = BTreeMap::new();
+/// The GitHub login encoded in a noreply address, when there is one.
+///
+/// GitHub writes `ID+login@users.noreply.github.com` on web commits and
+/// `login@users.noreply.github.com` on older ones.
+pub fn github_login(email: &str) -> Option<String> {
+    let email = email.trim();
+    let at = email.rfind('@')?;
+    let (local, domain) = email.split_at(at);
+    if !domain.eq_ignore_ascii_case("@users.noreply.github.com") {
+        return None;
+    }
+    let login = local.rsplit('+').next().unwrap_or(local).trim();
+    if login.is_empty() {
+        None
+    } else {
+        Some(login.to_string())
+    }
+}
+
+/// Stable identity used to group and filter authors. GitHub logins are the
+/// preferred key so display-name changes do not split one person in two.
+pub fn identity_key(name: &str, email: &str) -> String {
+    if let Some(login) = github_login(email) {
+        return login.to_lowercase();
+    }
+    let email = email.trim().to_lowercase();
+    if !email.is_empty() {
+        return email;
+    }
+    name.trim().to_lowercase()
+}
+
+pub fn author_key(branch: &BranchInfo) -> String {
+    identity_key(&branch.author, &branch.email)
+}
+
+/// Human-readable author name: the GitHub login when known, otherwise the
+/// commit display name.
+pub fn author_label(branch: &BranchInfo) -> String {
+    if let Some(login) = github_login(&branch.email) {
+        return login;
+    }
+    let name = branch.author.trim();
+    if !name.is_empty() {
+        return name.to_string();
+    }
+    branch.email.trim().to_string()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuthorEntry {
+    pub key: String,
+    pub label: String,
+    pub count: usize,
+}
+
+/// Unique branch authors, grouped by stable identity and sorted by GitHub
+/// login (or display name when no login is available).
+pub fn authors_of(branches: &[BranchInfo]) -> Vec<AuthorEntry> {
+    let mut map: HashMap<String, AuthorEntry> = HashMap::new();
     for branch in branches {
-        let name = branch.author.trim();
-        if name.is_empty() {
+        let key = author_key(branch);
+        if key.is_empty() {
             continue;
         }
-        map.entry(name.to_lowercase())
-            .and_modify(|entry| entry.1 += 1)
-            .or_insert_with(|| (name.to_string(), 1));
+        map.entry(key.clone())
+            .and_modify(|entry| entry.count += 1)
+            .or_insert_with(|| AuthorEntry {
+                key,
+                label: author_label(branch),
+                count: 1,
+            });
     }
-    map.into_values().collect()
+    let mut list: Vec<AuthorEntry> = map.into_values().collect();
+    list.sort_by(|a, b| {
+        a.label
+            .to_lowercase()
+            .cmp(&b.label.to_lowercase())
+            .then_with(|| a.key.cmp(&b.key))
+    });
+    list
 }
 
 /// Apply the search box, author filter and chosen ordering.
@@ -75,12 +143,13 @@ pub fn filtered_indices(
     desc: bool,
 ) -> Vec<usize> {
     let query = query.trim().to_lowercase();
+    let author = author.map(|a| a.trim().to_lowercase());
     let mut rows: Vec<usize> = branches
         .iter()
         .enumerate()
         .filter(|(_, branch)| {
-            if let Some(author) = author {
-                if !branch.author.trim().eq_ignore_ascii_case(author.trim()) {
+            if let Some(author) = &author {
+                if &author_key(branch) != author {
                     return false;
                 }
             }
@@ -100,10 +169,9 @@ pub fn filtered_indices(
                 .then_with(|| branches[*a].name.cmp(&branches[*b].name))
         }),
         BranchSort::Author => rows.sort_by(|a, b| {
-            branches[*a]
-                .author
+            author_label(&branches[*a])
                 .to_lowercase()
-                .cmp(&branches[*b].author.to_lowercase())
+                .cmp(&author_label(&branches[*b]).to_lowercase())
                 .then_with(|| branches[*a].name.cmp(&branches[*b].name))
         }),
         BranchSort::Name => rows.sort_by(|a, b| branches[*a].name.cmp(&branches[*b].name)),
@@ -141,9 +209,11 @@ pub struct BranchInspector {
     branches: Vec<BranchInfo>,
     my_name: String,
     my_email: String,
+    my_key: String,
     query: TextEdit,
     filter_author: Option<String>,
     author_menu: bool,
+    author_scroll: f32,
     sort: BranchSort,
     desc: bool,
     selected: usize,
@@ -171,15 +241,18 @@ impl BranchInspector {
 
         let branches = git.get_branch_details(&current);
         let (my_name, my_email) = git.user_identity();
+        let my_key = identity_key(&my_name, &my_email);
         let mut view = Self {
             git,
             main,
             branches,
             my_name,
             my_email,
+            my_key,
             query: TextEdit::default(),
             filter_author: None,
             author_menu: false,
+            author_scroll: 0.0,
             sort: BranchSort::Updated,
             desc: true,
             selected: 0,
@@ -334,14 +407,18 @@ impl BranchInspector {
         }))
     }
 
-    fn author_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn author_button(&self, authors: &[AuthorEntry], cx: &mut Context<Self>) -> impl IntoElement {
         let label = match &self.filter_author {
-            Some(author) => format!("{}  \u{25be}", short_author(author)),
-            None => "All authors  \u{25be}".to_string(),
+            Some(key) => authors
+                .iter()
+                .find(|entry| &entry.key == key)
+                .map(|entry| entry.label.clone())
+                .unwrap_or_else(|| key.clone()),
+            None => "All authors".to_string(),
         };
         button(
             "branch-author",
-            label,
+            format!("{}  \u{25be}", short_author(&label)),
             if self.filter_author.is_some() {
                 BtnKind::Primary
             } else {
@@ -353,35 +430,39 @@ impl BranchInspector {
         )
         .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
             this.author_menu = !this.author_menu;
+            if this.author_menu {
+                this.author_scroll = 0.0;
+            }
             cx.notify();
         }))
     }
 
-    fn author_picker(&mut self, authors: &[(String, usize)], cx: &mut Context<Self>) -> impl IntoElement {
+    fn author_picker(
+        &mut self,
+        authors: &[AuthorEntry],
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let total = self.branches.len();
-        let mut menu = div()
-            .id("branch-author-menu")
+        const MAX_H: f32 = 300.0;
+        let content_h = 10.0 + 22.0 + (authors.len() as f32 + 1.0) * 26.0;
+        let view_h = content_h.min(MAX_H);
+        let max_scroll = (content_h - view_h).max(0.0);
+        let scroll = self.author_scroll.clamp(0.0, max_scroll);
+        self.author_scroll = scroll;
+
+        let mut inner = div()
             .absolute()
-            .right(px(18.0))
-            .top(px(104.0))
-            .w(px(260.0))
-            .max_h(px(300.0))
-            .overflow_y_scroll()
-            .rounded(px(6.0))
-            .bg(rgb(SURFACE2))
-            .border_1()
-            .border_color(rgb(BORDER))
-            .py(px(5.0))
-            .px(px(3.0))
+            .left(px(3.0))
+            .top(px(5.0 - scroll))
+            .w(px(254.0))
             .flex()
             .flex_col()
-            .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| {
-                cx.stop_propagation();
-            }))
             .child(
                 div()
+                    .h(px(22.0))
                     .px(px(8.0))
-                    .py(px(4.0))
+                    .flex()
+                    .items_center()
                     .font_family(UI_SEMI_FAMILY)
                     .text_size(px(9.0))
                     .text_color(rgb(FAINT))
@@ -389,7 +470,7 @@ impl BranchInspector {
             );
 
         let all_active = self.filter_author.is_none();
-        menu = menu.child(
+        inner = inner.child(
             div()
                 .id("branch-author-all")
                 .h(px(26.0))
@@ -422,16 +503,12 @@ impl BranchInspector {
                 ),
         );
 
-        for (i, (author, count)) in authors.iter().enumerate() {
-            let active = self
-                .filter_author
-                .as_deref()
-                .map(|a| a.eq_ignore_ascii_case(author))
-                .unwrap_or(false);
-            let mine = !self.my_name.trim().is_empty()
-                && author.trim().eq_ignore_ascii_case(self.my_name.trim());
-            let chosen = author.clone();
-            menu = menu.child(
+        for (i, entry) in authors.iter().enumerate() {
+            let active = self.filter_author.as_deref() == Some(entry.key.as_str());
+            let mine = !self.my_key.is_empty() && entry.key == self.my_key;
+            let chosen = entry.key.clone();
+            let label = entry.label.clone();
+            inner = inner.child(
                 div()
                     .id(("branch-author-item", i))
                     .h(px(26.0))
@@ -458,7 +535,7 @@ impl BranchInspector {
                             .whitespace_nowrap()
                             .text_ellipsis()
                             .when(active, |d| d.text_color(rgb(ACCENT)))
-                            .child(author.clone()),
+                            .child(label),
                     )
                     .when(mine, |d| d.child(chip("you", ACCENT)))
                     .child(
@@ -466,11 +543,34 @@ impl BranchInspector {
                             .flex_none()
                             .text_size(UI_SMALL)
                             .text_color(rgb(FAINT))
-                            .child(count.to_string()),
+                            .child(entry.count.to_string()),
                     ),
             );
         }
-        menu
+
+        div()
+            .id("branch-author-menu")
+            .absolute()
+            .right(px(18.0))
+            .top(px(104.0))
+            .w(px(260.0))
+            .h(px(view_h))
+            .overflow_hidden()
+            .rounded(px(6.0))
+            .bg(rgb(SURFACE2))
+            .border_1()
+            .border_color(rgb(BORDER))
+            .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| {
+                cx.stop_propagation();
+            }))
+            .on_scroll_wheel(cx.listener(move |this, ev: &ScrollWheelEvent, _, cx| {
+                let dy = f32::from(ev.delta.pixel_delta(px(26.0)).y);
+                this.author_scroll = (this.author_scroll - dy).clamp(0.0, max_scroll);
+                // Keep the branch list underneath from scrolling too.
+                cx.stop_propagation();
+                cx.notify();
+            }))
+            .child(inner)
     }
 
     fn scrollbar(&self, scroll: f32, view_h: f32, content_h: f32, cx: &mut Context<Self>) -> Div {
@@ -593,6 +693,11 @@ impl Render for BranchInspector {
             .filter(|b| is_user_branch(b, &self.my_name, &self.my_email))
             .count();
         let authors = authors_of(&self.branches);
+        let active_author = self
+            .filter_author
+            .as_ref()
+            .and_then(|key| authors.iter().find(|entry| &entry.key == key))
+            .map(|entry| entry.label.clone());
 
         let header = div()
             .h(px(58.0))
@@ -679,7 +784,7 @@ impl Render for BranchInspector {
             .child(self.sort_button(BranchSort::Author, "branch-sort-author", cx))
             .child(self.sort_button(BranchSort::Name, "branch-sort-name", cx))
             .child(div().flex_1())
-            .child(self.author_button(cx))
+            .child(self.author_button(&authors, cx))
             .child(
                 div()
                     .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
@@ -755,7 +860,7 @@ impl Render for BranchInspector {
             let is_current = branch.is_current;
             let is_remote = branch.is_remote;
             let name = branch.name.clone();
-            let author = branch.author.clone();
+            let author = author_label(branch);
             let when = branch.when.clone();
             let subject = branch.subject.clone();
 
@@ -878,7 +983,7 @@ impl Render for BranchInspector {
                 div()
                     .text_size(UI_SMALL)
                     .text_color(rgb(FAINT))
-                    .child(match &self.filter_author {
+                    .child(match &active_author {
                         Some(author) => format!(
                             "{} of {} shown  \u{00b7}  author: {}",
                             rows.len(),
