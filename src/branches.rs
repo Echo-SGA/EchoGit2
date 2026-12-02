@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use gpui_kit::{InteractiveElement, ParentElement, StatefulInteractiveElement, Styled};
+use gpui_kit::{InteractiveElement, ParentElement, Styled};
 
 use crate::app::EchoApp;
 use crate::git::{BranchInfo, GitClient};
@@ -251,6 +251,8 @@ pub struct BranchInspector {
     git: GitClient,
     main: Option<WeakEntity<EchoApp>>,
     branches: Vec<BranchInfo>,
+    rows: Vec<usize>,
+    authors: Vec<AuthorEntry>,
     my_name: String,
     my_email: String,
     my_key: String,
@@ -290,6 +292,8 @@ impl BranchInspector {
             git,
             main,
             branches,
+            rows: Vec::new(),
+            authors: Vec::new(),
             my_name,
             my_email,
             my_key,
@@ -307,28 +311,39 @@ impl BranchInspector {
             focus_handle: cx.focus_handle(),
         };
         view.branches.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+        view.recompute_authors();
+        view.recompute_rows();
         window.focus(&view.focus_handle, cx);
         view
     }
 
     // ---------------------------------------------------------------- data
 
-    fn reload(&mut self, cx: &mut Context<Self>) {
-        let current = self.git.current_branch();
-        self.branches = self.git.get_branch_details(&current);
-        self.selected = 0;
-        self.scroll = 0.0;
-        cx.notify();
+    fn recompute_authors(&mut self) {
+        self.authors = authors_of(&self.branches);
     }
 
-    fn rows(&self) -> Vec<usize> {
-        filtered_indices(
+    fn recompute_rows(&mut self) {
+        self.rows = filtered_indices(
             &self.branches,
             &self.query.text,
             self.filter_author.as_deref(),
             self.sort,
             self.desc,
-        )
+        );
+        if self.selected >= self.rows.len() {
+            self.selected = self.rows.len().saturating_sub(1);
+        }
+    }
+
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        let current = self.git.current_branch();
+        self.branches = self.git.get_branch_details(&current);
+        self.selected = 0;
+        self.scroll = 0.0;
+        self.recompute_authors();
+        self.recompute_rows();
+        cx.notify();
     }
 
     fn mine_count(&self) -> usize {
@@ -338,10 +353,10 @@ impl BranchInspector {
             .count()
     }
 
-    fn active_author_label(&self, authors: &[AuthorEntry]) -> Option<String> {
+    fn active_author_label(&self) -> Option<String> {
         let key = self.filter_author.as_ref()?;
         Some(
-            authors
+            self.authors
                 .iter()
                 .find(|entry| &entry.key == key)
                 .map(|entry| entry.label.clone())
@@ -383,7 +398,7 @@ impl BranchInspector {
     }
 
     fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let len = self.rows().len();
+        let len = self.rows.len();
         if len == 0 {
             return;
         }
@@ -393,8 +408,7 @@ impl BranchInspector {
     }
 
     fn checkout_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let rows = self.rows();
-        let Some(&index) = rows.get(self.selected) else {
+        let Some(&index) = self.rows.get(self.selected) else {
             return;
         };
         let branch = &self.branches[index];
@@ -435,7 +449,11 @@ impl BranchInspector {
             "down" => self.move_selection(1, cx),
             "enter" => self.checkout_selected(window, cx),
             _ => {
+                let before = self.query.text.clone();
                 TextEdit::edit_key_pub(&mut self.query, &event.keystroke, cx);
+                if self.query.text != before {
+                    self.recompute_rows();
+                }
                 self.selected = 0;
                 self.scroll = 0.0;
                 cx.notify();
@@ -515,7 +533,7 @@ impl BranchInspector {
             .child(edit_line(&self.query, "", true, UI_FAMILY, UI, TEXT))
     }
 
-    fn toolbar_view(&self, authors: &[AuthorEntry], cx: &mut Context<Self>) -> Div {
+    fn toolbar_view(&self, cx: &mut Context<Self>) -> Div {
         div()
             .flex_none()
             .px(px(18.0))
@@ -535,7 +553,7 @@ impl BranchInspector {
             .child(self.sort_button(BranchSort::Author, "branch-sort-author", cx))
             .child(self.sort_button(BranchSort::Name, "branch-sort-name", cx))
             .child(div().flex_1())
-            .child(self.author_button(authors, cx))
+            .child(self.author_button(cx))
             .child(
                 div()
                     .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
@@ -583,15 +601,16 @@ impl BranchInspector {
                 this.sort = sort;
                 this.desc = sort.desc_by_default();
             }
+            this.recompute_rows();
             this.selected = 0;
             this.scroll = 0.0;
             cx.notify();
         }))
     }
 
-    fn author_button(&self, authors: &[AuthorEntry], cx: &mut Context<Self>) -> impl IntoElement {
+    fn author_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let label = self
-            .active_author_label(authors)
+            .active_author_label()
             .unwrap_or_else(|| "All authors".to_string());
         button(
             "branch-author",
@@ -618,7 +637,6 @@ impl BranchInspector {
 
     fn list_view(
         &mut self,
-        rows: &[usize],
         view_h: f32,
         content_h: f32,
         cx: &mut Context<Self>,
@@ -642,7 +660,7 @@ impl BranchInspector {
             }))
             .child(measure(self.view_h.clone()));
 
-        if rows.is_empty() {
+        if self.rows.is_empty() {
             list = list.child(
                 div()
                     .absolute()
@@ -663,7 +681,7 @@ impl BranchInspector {
             );
         }
 
-        for (pos, &branch_index) in rows.iter().enumerate() {
+        for (pos, &branch_index) in self.rows.iter().enumerate() {
             let top = pos as f32 * ROW_H - self.scroll;
             if top + ROW_H < 0.0 || top > view_h {
                 continue;
@@ -812,13 +830,10 @@ impl BranchInspector {
 
     // ---------------------------------------------------------------- authors
 
-    fn author_picker(
-        &mut self,
-        authors: &[AuthorEntry],
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let content_h =
-            AUTHOR_MENU_PAD_Y + AUTHOR_HEADER_H + (authors.len() as f32 + 1.0) * AUTHOR_ROW_H;
+    fn author_picker(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let content_h = AUTHOR_MENU_PAD_Y
+            + AUTHOR_HEADER_H
+            + (self.authors.len() as f32 + 1.0) * AUTHOR_ROW_H;
         let view_h = content_h.min(AUTHOR_MENU_MAX_H);
         let max_scroll = (content_h - view_h).max(0.0);
         let scroll = self.author_scroll.clamp(0.0, max_scroll);
@@ -844,7 +859,7 @@ impl BranchInspector {
             )
             .child(self.author_all_row(cx));
 
-        for (index, entry) in authors.iter().enumerate() {
+        for (index, entry) in self.authors.iter().enumerate() {
             inner = inner.child(self.author_row(index, entry, cx));
         }
 
@@ -889,6 +904,7 @@ impl BranchInspector {
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
                 this.filter_author = None;
                 this.author_menu = false;
+                this.recompute_rows();
                 this.selected = 0;
                 this.scroll = 0.0;
                 cx.notify();
@@ -926,6 +942,7 @@ impl BranchInspector {
             .on_mouse_up(MouseButton::Left, cx.listener(move |this, _, _, cx| {
                 this.filter_author = Some(chosen.clone());
                 this.author_menu = false;
+                this.recompute_rows();
                 this.selected = 0;
                 this.scroll = 0.0;
                 cx.notify();
@@ -1057,17 +1074,16 @@ fn accent_bar(color: u32) -> Div {
 
 impl Render for BranchInspector {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let rows = self.rows();
-        if self.selected >= rows.len() {
-            self.selected = rows.len().saturating_sub(1);
+        let rows_len = self.rows.len();
+        if self.selected >= rows_len {
+            self.selected = rows_len.saturating_sub(1);
         }
 
         let total = self.branches.len();
         let mine_count = self.mine_count();
-        let authors = authors_of(&self.branches);
-        let active_author = self.active_author_label(&authors);
+        let active_author = self.active_author_label();
         let view_h = self.view_height();
-        let content_h = rows.len() as f32 * ROW_H;
+        let content_h = rows_len as f32 * ROW_H;
 
         let mut root = div()
             .size_full()
@@ -1082,12 +1098,12 @@ impl Render for BranchInspector {
                 this.on_key(ev, window, cx);
             }))
             .child(self.header_view(total, mine_count, cx))
-            .child(self.toolbar_view(&authors, cx))
-            .child(self.list_view(&rows, view_h, content_h, cx))
-            .child(self.footer_view(rows.len(), total, active_author.as_deref()));
+            .child(self.toolbar_view(cx))
+            .child(self.list_view(view_h, content_h, cx))
+            .child(self.footer_view(rows_len, total, active_author.as_deref()));
 
         if self.author_menu {
-            let picker = self.author_picker(&authors, cx);
+            let picker = self.author_picker(cx);
             root = root.child(
                 div()
                     .absolute()

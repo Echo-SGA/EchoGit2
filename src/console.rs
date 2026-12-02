@@ -256,14 +256,28 @@ impl Console {
         if self.chars <= OUTPUT_CAP {
             return;
         }
+
+        // Drop whole lines in one pass. Removing each line one by one is
+        // quadratic once the console holds thousands of lines.
         let mut removed = 0usize;
-        while removed < TRIM_CHUNK && !self.lines.is_empty() {
-            let first = &mut self.lines[0];
-            let n = first.len_chars();
-            if removed + n <= TRIM_CHUNK {
-                self.lines.remove(0);
-                removed += n + 1;
-            } else {
+        let mut drop_count = 0usize;
+        while removed < TRIM_CHUNK {
+            let Some(line) = self.lines.get(drop_count) else {
+                break;
+            };
+            let n = line.len_chars();
+            if removed + n > TRIM_CHUNK {
+                break;
+            }
+            removed += n + 1;
+            drop_count += 1;
+        }
+        if drop_count > 0 {
+            self.lines.drain(0..drop_count);
+        }
+
+        if removed < TRIM_CHUNK {
+            if let Some(first) = self.lines.first_mut() {
                 let take = TRIM_CHUNK - removed;
                 let text = first.text();
                 let rest: String = text.chars().skip(take).collect();

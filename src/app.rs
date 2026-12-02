@@ -9,7 +9,7 @@ use gpui_kit::*;
 
 use crate::conflict::{self, Choice, ConflictDoc, DocMode};
 use crate::console::{self, Console, ConsoleEvent};
-use crate::diff::{self, DiffKind, DiffLine};
+use crate::diff;
 use crate::git::{self, ChangeItem, CommitInfo, GitClient, RepoStatus};
 use crate::settings::{self, Settings};
 use crate::theme::*;
@@ -77,6 +77,23 @@ pub struct DocLine {
     pub bg: Option<u32>,
 }
 
+/// Parse diff text away from the UI thread before handing it to [`DocView`].
+fn parse_diff_lines(text: &str) -> Vec<DocLine> {
+    diff::parse_diff(text)
+        .into_iter()
+        .map(|line| DocLine {
+            text: line.text,
+            color: line.kind.color(),
+            bg: None,
+        })
+        .collect()
+}
+
+enum PreparedChange {
+    Conflict(String),
+    Diff(Vec<DocLine>),
+}
+
 pub struct DocView {
     pub lines: Vec<DocLine>,
     pub scroll: f32,
@@ -131,11 +148,12 @@ impl DocView {
             self.set_message("No changes to show.", MUTED);
             return;
         }
-        let parsed: Vec<DiffLine> = diff::parse_diff(text);
-        self.lines = parsed
-            .into_iter()
-            .map(|l| DocLine { text: l.text, color: l.kind.color(), bg: None })
-            .collect();
+        self.set_lines(parse_diff_lines(text));
+    }
+
+    /// Install lines that were parsed off the UI thread.
+    pub fn set_lines(&mut self, lines: Vec<DocLine>) {
+        self.lines = lines;
         self.empty = None;
         self.scroll = 0.0;
         self.hscroll = 0.0;
@@ -597,10 +615,18 @@ impl EchoApp {
             let (st, log, br) = cx
                 .background_executor()
                 .spawn(async move {
-                    let st = token_git.get_status();
-                    let log = token_git.get_log(250);
-                    let br = token_git.get_branches();
-                    (st, log, br)
+                    // Status, history and branches are independent read-only
+                    // queries; run them together instead of back to back.
+                    std::thread::scope(|scope| {
+                        let status = scope.spawn(|| token_git.get_status());
+                        let log = scope.spawn(|| token_git.get_log(250));
+                        let branches = scope.spawn(|| token_git.get_branches());
+                        (
+                            status.join().unwrap_or_default(),
+                            log.join().unwrap_or_default(),
+                            branches.join().unwrap_or_default(),
+                        )
+                    })
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -718,18 +744,28 @@ impl EchoApp {
         let git = self.ensure_git();
         let path2 = path.clone();
         cx.spawn(async move |this, cx| {
-            let text = cx
+            let prepared = cx
                 .background_executor()
                 .spawn(async move {
                     if conflicted {
                         let full = std::path::Path::new(&root).join(path2.replace('/', "\\"));
-                        std::fs::read_to_string(full).unwrap_or_default()
-                    } else if staged {
-                        git.diff_cached(&path2)
-                    } else if untracked {
-                        git.diff_untracked(&path2)
+                        PreparedChange::Conflict(
+                            std::fs::read_to_string(full).unwrap_or_default(),
+                        )
                     } else {
-                        git.diff_worktree(&path2)
+                        let text = if staged {
+                            git.diff_cached(&path2)
+                        } else if untracked {
+                            git.diff_untracked(&path2)
+                        } else {
+                            git.diff_worktree(&path2)
+                        };
+                        let lines = if text.trim().is_empty() {
+                            Vec::new()
+                        } else {
+                            parse_diff_lines(&text)
+                        };
+                        PreparedChange::Diff(lines)
                     }
                 })
                 .await;
@@ -737,14 +773,18 @@ impl EchoApp {
                 if this.sel_change != Some(idx) {
                     return;
                 }
-                if conflicted {
-                    if conflict::looks_binary(&text) {
-                        this.diff.set_message("Binary file conflict - use Resolve conflict to pick a version.", MUTED);
-                    } else {
-                        this.diff.set_conflict_preview(&text);
+                match prepared {
+                    PreparedChange::Conflict(text) => {
+                        if conflict::looks_binary(&text) {
+                            this.diff.set_message("Binary file conflict - use Resolve conflict to pick a version.", MUTED);
+                        } else {
+                            this.diff.set_conflict_preview(&text);
+                        }
                     }
-                } else {
-                    this.diff.set_diff(&text);
+                    PreparedChange::Diff(lines) if lines.is_empty() => {
+                        this.diff.set_message("No changes to show.", MUTED);
+                    }
+                    PreparedChange::Diff(lines) => this.diff.set_lines(lines),
                 }
                 cx.notify();
             });
@@ -757,15 +797,25 @@ impl EchoApp {
         let git = self.ensure_git();
         let hash = c.hash.clone();
         cx.spawn(async move |this, cx| {
-            let text = cx
+            let lines = cx
                 .background_executor()
-                .spawn(async move { git.show_commit(&hash) })
+                .spawn(async move {
+                    let text = git.show_commit(&hash);
+                    if text.trim().is_empty() {
+                        None
+                    } else {
+                        Some(parse_diff_lines(&text))
+                    }
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.sel_commit != Some(idx) {
                     return;
                 }
-                this.commit_diff.set_diff(&text);
+                match lines {
+                    Some(lines) => this.commit_diff.set_lines(lines),
+                    None => this.commit_diff.set_message("No changes to show.", MUTED),
+                }
                 cx.notify();
             });
         })

@@ -11,7 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::conflict::{self, ConflictDoc, EncodingKind, LineKind};
 use crate::branches::{self, BranchSort};
 use crate::app::{doc_line_width, DocView};
-use crate::console::Console;
+use crate::console::{Console, OUTPUT_CAP};
 use crate::diff::{self, DiffKind};
 use crate::git::{self, BranchInfo, ChangeItem, GitClient, RepoStatus};
 use crate::help::{self, Style, Visual};
@@ -183,6 +183,28 @@ fn console_backspace_and_stderr_base_color() {
     let mut err = Console::default();
     err.apply_chunk("bad", true);
     assert_eq!(err.lines[0].runs[0].1, theme::CONSOLE_STDERR);
+}
+
+#[test]
+fn console_trim_drops_old_output_and_keeps_the_tail() {
+    let mut c = Console::default();
+    let chunk = "line 0123456789\n".repeat(1_000);
+    for _ in 0..60 {
+        c.apply_chunk(&chunk, false);
+    }
+    assert!(c.chars <= OUTPUT_CAP, "console kept {} chars", c.chars);
+    let last = c
+        .lines
+        .iter()
+        .rev()
+        .map(|line| line.text())
+        .find(|text| !text.is_empty());
+    assert_eq!(last.as_deref(), Some("line 0123456789"));
+
+    let mut long = Console::default();
+    long.apply_chunk(&"x".repeat(OUTPUT_CAP + 10_000), false);
+    assert_eq!(long.chars, OUTPUT_CAP + 10_000 - 120_000);
+    assert_eq!(long.lines[0].text().chars().count(), long.chars);
 }
 
 #[test]
