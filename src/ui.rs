@@ -60,6 +60,7 @@ fn control_tip(id: &ElementId, label: &SharedString) -> SharedString {
         "branch-sort-updated" => "Sort branches by last update",
         "branch-sort-author" => "Sort branches by author",
         "branch-sort-name" => "Sort branches by name",
+        "branch-author" => "Show branches by a single author",
         "btn-stage-all" => "Stage all changes",
         "btn-refresh" => "Refresh (F5)",
         "btn-commit" => "Commit staged changes (Ctrl+Enter)",

@@ -659,7 +659,7 @@ fn branch_filter_matches_name_author_and_subject() {
         sample_branch("fix/crash", "Carol", "carol@x", 200, "repair crash"),
     ];
     let names = |q: &str| {
-        branches::filtered_indices(&list, q, BranchSort::Name, false)
+        branches::filtered_indices(&list, q, None, BranchSort::Name, false)
             .into_iter()
             .map(|i| list[i].name.clone())
             .collect::<Vec<_>>()
@@ -672,6 +672,48 @@ fn branch_filter_matches_name_author_and_subject() {
 }
 
 #[test]
+fn branch_filter_restricts_to_a_single_author() {
+    let list = vec![
+        sample_branch("main", "Alice", "alice@x", 300, "release prep"),
+        sample_branch("feature/login", "Bob", "bob@x", 100, "add login form"),
+        sample_branch("bob/experiment", "Bob", "bob@x", 200, "try things"),
+        sample_branch("fix/crash", "Carol", "carol@x", 150, "repair crash"),
+    ];
+    let by = |author: Option<&str>| {
+        branches::filtered_indices(&list, "", author, BranchSort::Name, false)
+            .into_iter()
+            .map(|i| list[i].name.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(by(Some("Bob")), vec!["bob/experiment", "feature/login"]);
+    assert_eq!(by(Some("bob")), vec!["bob/experiment", "feature/login"]);
+    assert_eq!(by(Some("Carol")), vec!["fix/crash"]);
+    assert_eq!(by(Some("Nobody")), Vec::<String>::new());
+    assert_eq!(by(None).len(), 4);
+}
+
+#[test]
+fn author_list_is_unique_sorted_and_counted() {
+    let list = vec![
+        sample_branch("a", "Carol", "c@x", 1, ""),
+        sample_branch("b", "alice", "a@x", 2, ""),
+        sample_branch("c", "Bob", "b@x", 3, ""),
+        sample_branch("d", "Bob", "b@x", 4, ""),
+        sample_branch("e", "", "", 5, ""),
+        sample_branch("f", "  ", "", 6, ""),
+    ];
+    let authors = branches::authors_of(&list);
+    assert_eq!(
+        authors,
+        vec![
+            ("alice".to_string(), 1),
+            ("Bob".to_string(), 2),
+            ("Carol".to_string(), 1),
+        ]
+    );
+}
+
+#[test]
 fn branch_sort_orders_by_update_author_and_name() {
     let list = vec![
         sample_branch("main", "Alice", "alice@x", 300, "a"),
@@ -679,7 +721,7 @@ fn branch_sort_orders_by_update_author_and_name() {
         sample_branch("fix/crash", "Carol", "carol@x", 200, "c"),
     ];
     let order = |sort: BranchSort, desc: bool| {
-        branches::filtered_indices(&list, "", sort, desc)
+        branches::filtered_indices(&list, "", None, sort, desc)
             .into_iter()
             .map(|i| list[i].name.clone())
             .collect::<Vec<_>>()

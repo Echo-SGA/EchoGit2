@@ -36,6 +36,8 @@ in the repository's git history.
 - Commit message box with **Ctrl+Enter** to commit.
 - Amend the last commit.
 - Branch dropdown with the current branch checked; switch branches in one click.
+- Branch inspector window with search, a single-author filter, sorting by last
+  update, author or name, and a scrollbar; your branches are highlighted.
 - Create a new branch from HEAD.
 - History list with hash, subject, author and relative time; full commit detail
   and diff below.

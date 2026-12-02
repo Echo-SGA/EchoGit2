@@ -1620,7 +1620,7 @@ impl EchoApp {
                 size(px(760.0), px(640.0)),
                 cx,
             ))),
-            window_min_size: Some(size(px(560.0), px(400.0))),
+            window_min_size: Some(size(px(720.0), px(440.0))),
             titlebar: Some(TitlebarOptions {
                 title: Some("Branch inspector".into()),
                 appears_transparent: false,

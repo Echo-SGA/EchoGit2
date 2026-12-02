@@ -1,7 +1,11 @@
-//! Branch inspector window: all local and remote branches with search, sorting
-//! and a highlight for branches whose tip was authored by the current user.
+//! Branch inspector window: all local and remote branches with search, an
+//! author filter, sorting and a highlight for branches whose tip was authored
+//! by the current user.
 
+use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::path::Path;
+use std::rc::Rc;
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -13,6 +17,7 @@ use crate::theme::*;
 use crate::ui::*;
 
 const ROW_H: f32 = 44.0;
+const BAR_W: f32 = 10.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BranchSort {
@@ -45,10 +50,27 @@ pub fn is_user_branch(branch: &BranchInfo, my_name: &str, my_email: &str) -> boo
     !my_name.trim().is_empty() && branch.author.trim().eq_ignore_ascii_case(my_name.trim())
 }
 
-/// Apply the search box and the chosen ordering. Returns indices into `branches`.
+/// Unique branch authors with their branch counts, sorted by name.
+pub fn authors_of(branches: &[BranchInfo]) -> Vec<(String, usize)> {
+    let mut map: BTreeMap<String, (String, usize)> = BTreeMap::new();
+    for branch in branches {
+        let name = branch.author.trim();
+        if name.is_empty() {
+            continue;
+        }
+        map.entry(name.to_lowercase())
+            .and_modify(|entry| entry.1 += 1)
+            .or_insert_with(|| (name.to_string(), 1));
+    }
+    map.into_values().collect()
+}
+
+/// Apply the search box, author filter and chosen ordering.
+/// Returns indices into `branches`.
 pub fn filtered_indices(
     branches: &[BranchInfo],
     query: &str,
+    author: Option<&str>,
     sort: BranchSort,
     desc: bool,
 ) -> Vec<usize> {
@@ -57,6 +79,11 @@ pub fn filtered_indices(
         .iter()
         .enumerate()
         .filter(|(_, branch)| {
+            if let Some(author) = author {
+                if !branch.author.trim().eq_ignore_ascii_case(author.trim()) {
+                    return false;
+                }
+            }
             query.is_empty()
                 || branch.name.to_lowercase().contains(&query)
                 || branch.author.to_lowercase().contains(&query)
@@ -100,6 +127,14 @@ fn chip(text: &str, color: u32) -> Div {
         .child(text.to_string())
 }
 
+fn short_author(name: &str) -> String {
+    if name.chars().count() > 18 {
+        format!("{}\u{2026}", name.chars().take(17).collect::<String>())
+    } else {
+        name.to_string()
+    }
+}
+
 pub struct BranchInspector {
     git: GitClient,
     main: Option<WeakEntity<EchoApp>>,
@@ -107,10 +142,15 @@ pub struct BranchInspector {
     my_name: String,
     my_email: String,
     query: TextEdit,
+    filter_author: Option<String>,
+    author_menu: bool,
     sort: BranchSort,
     desc: bool,
     selected: usize,
-    scroll: ScrollHandle,
+    scroll: f32,
+    content_h: f32,
+    view_h: Rc<Cell<f32>>,
+    bar_drag: Option<f32>,
     focus_handle: FocusHandle,
 }
 
@@ -138,10 +178,15 @@ impl BranchInspector {
             my_name,
             my_email,
             query: TextEdit::default(),
+            filter_author: None,
+            author_menu: false,
             sort: BranchSort::Updated,
             desc: true,
             selected: 0,
-            scroll: ScrollHandle::new(),
+            scroll: 0.0,
+            content_h: 0.0,
+            view_h: Rc::new(Cell::new(0.0)),
+            bar_drag: None,
             focus_handle: cx.focus_handle(),
         };
         view.branches.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
@@ -153,12 +198,42 @@ impl BranchInspector {
         let current = self.git.current_branch();
         self.branches = self.git.get_branch_details(&current);
         self.selected = 0;
-        self.scroll.scroll_to_item(0);
+        self.scroll = 0.0;
         cx.notify();
     }
 
     fn rows(&self) -> Vec<usize> {
-        filtered_indices(&self.branches, &self.query.text, self.sort, self.desc)
+        filtered_indices(
+            &self.branches,
+            &self.query.text,
+            self.filter_author.as_deref(),
+            self.sort,
+            self.desc,
+        )
+    }
+
+    fn max_scroll(&self) -> f32 {
+        (self.content_h - self.view_h.get().max(1.0)).max(0.0)
+    }
+
+    fn reveal_selected(&mut self, count: usize) {
+        if count == 0 {
+            self.scroll = 0.0;
+            return;
+        }
+        let view_h = self.view_h.get();
+        if view_h <= 0.0 {
+            return;
+        }
+        let top = self.selected as f32 * ROW_H;
+        let bottom = top + ROW_H;
+        if top < self.scroll {
+            self.scroll = top;
+        } else if bottom > self.scroll + view_h {
+            self.scroll = bottom - view_h;
+        }
+        let maxs = ((count as f32 * ROW_H) - view_h).max(0.0);
+        self.scroll = self.scroll.clamp(0.0, maxs);
     }
 
     fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -167,7 +242,7 @@ impl BranchInspector {
             return;
         }
         self.selected = (self.selected as isize + delta).rem_euclid(len as isize) as usize;
-        self.scroll.scroll_to_item(self.selected);
+        self.reveal_selected(len);
         cx.notify();
     }
 
@@ -201,6 +276,13 @@ impl BranchInspector {
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
+        if self.author_menu {
+            if key == "escape" {
+                self.author_menu = false;
+                cx.notify();
+            }
+            return;
+        }
         match key {
             "escape" => window.remove_window(),
             "up" => self.move_selection(-1, cx),
@@ -209,7 +291,7 @@ impl BranchInspector {
             _ => {
                 TextEdit::edit_key_pub(&mut self.query, &event.keystroke, cx);
                 self.selected = 0;
-                self.scroll.scroll_to_item(0);
+                self.scroll = 0.0;
                 cx.notify();
             }
         }
@@ -247,9 +329,253 @@ impl BranchInspector {
                 this.desc = sort.desc_by_default();
             }
             this.selected = 0;
-            this.scroll.scroll_to_item(0);
+            this.scroll = 0.0;
             cx.notify();
         }))
+    }
+
+    fn author_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let label = match &self.filter_author {
+            Some(author) => format!("{}  \u{25be}", short_author(author)),
+            None => "All authors  \u{25be}".to_string(),
+        };
+        button(
+            "branch-author",
+            label,
+            if self.filter_author.is_some() {
+                BtnKind::Primary
+            } else {
+                BtnKind::Subtle
+            },
+            true,
+            true,
+            Some(28.0),
+        )
+        .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
+            this.author_menu = !this.author_menu;
+            cx.notify();
+        }))
+    }
+
+    fn author_picker(&mut self, authors: &[(String, usize)], cx: &mut Context<Self>) -> impl IntoElement {
+        let total = self.branches.len();
+        let mut menu = div()
+            .id("branch-author-menu")
+            .absolute()
+            .right(px(18.0))
+            .top(px(104.0))
+            .w(px(260.0))
+            .max_h(px(300.0))
+            .overflow_y_scroll()
+            .rounded(px(6.0))
+            .bg(rgb(SURFACE2))
+            .border_1()
+            .border_color(rgb(BORDER))
+            .py(px(5.0))
+            .px(px(3.0))
+            .flex()
+            .flex_col()
+            .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| {
+                cx.stop_propagation();
+            }))
+            .child(
+                div()
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .font_family(UI_SEMI_FAMILY)
+                    .text_size(px(9.0))
+                    .text_color(rgb(FAINT))
+                    .child("FILTER BY AUTHOR"),
+            );
+
+        let all_active = self.filter_author.is_none();
+        menu = menu.child(
+            div()
+                .id("branch-author-all")
+                .h(px(26.0))
+                .w_full()
+                .px(px(8.0))
+                .rounded(px(4.0))
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .when(all_active, |d| d.bg(rgb(SURFACE3)))
+                .hover(|s| s.bg(rgb(SURFACE3)))
+                .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                    this.filter_author = None;
+                    this.author_menu = false;
+                    this.selected = 0;
+                    this.scroll = 0.0;
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .flex_1()
+                        .when(all_active, |d| d.text_color(rgb(ACCENT)))
+                        .child("All authors"),
+                )
+                .child(
+                    div()
+                        .text_size(UI_SMALL)
+                        .text_color(rgb(FAINT))
+                        .child(total.to_string()),
+                ),
+        );
+
+        for (i, (author, count)) in authors.iter().enumerate() {
+            let active = self
+                .filter_author
+                .as_deref()
+                .map(|a| a.eq_ignore_ascii_case(author))
+                .unwrap_or(false);
+            let mine = !self.my_name.trim().is_empty()
+                && author.trim().eq_ignore_ascii_case(self.my_name.trim());
+            let chosen = author.clone();
+            menu = menu.child(
+                div()
+                    .id(("branch-author-item", i))
+                    .h(px(26.0))
+                    .w_full()
+                    .px(px(8.0))
+                    .rounded(px(4.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .when(active, |d| d.bg(rgb(SURFACE3)))
+                    .hover(|s| s.bg(rgb(SURFACE3)))
+                    .on_mouse_up(MouseButton::Left, cx.listener(move |this, _, _, cx| {
+                        this.filter_author = Some(chosen.clone());
+                        this.author_menu = false;
+                        this.selected = 0;
+                        this.scroll = 0.0;
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .when(active, |d| d.text_color(rgb(ACCENT)))
+                            .child(author.clone()),
+                    )
+                    .when(mine, |d| d.child(chip("you", ACCENT)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(UI_SMALL)
+                            .text_color(rgb(FAINT))
+                            .child(count.to_string()),
+                    ),
+            );
+        }
+        menu
+    }
+
+    fn scrollbar(&self, scroll: f32, view_h: f32, content_h: f32, cx: &mut Context<Self>) -> Div {
+        let hot = self.bar_drag.is_some();
+        let bar = canvas(
+            move |bounds, _, _| bounds,
+            move |bounds, _, window, _| {
+                let h = f32::from(bounds.size.height);
+                if h <= 0.0 || content_h <= view_h + 0.5 {
+                    return;
+                }
+                let track_h = (view_h - 8.0).max(1.0);
+                let thumb_h = f32::max(30.0, track_h * view_h / content_h.max(1.0));
+                let maxs = (content_h - view_h).max(0.0);
+                let thumb_y = 4.0
+                    + if maxs <= 0.0 {
+                        0.0
+                    } else {
+                        (track_h - thumb_h) * (scroll / maxs)
+                    };
+                let x = f32::from(bounds.origin.x) + f32::from(bounds.size.width) - 8.0;
+                let y = f32::from(bounds.origin.y) + thumb_y;
+                let color = if hot { mix(BORDER, TEXT, 0.35) } else { BORDER };
+                window.paint_quad(PaintQuad {
+                    bounds: Bounds {
+                        origin: point(px(x), px(y)),
+                        size: size(px(4.0), px(thumb_h)),
+                    },
+                    corner_radii: Corners::all(px(2.0)),
+                    background: rgb(color).into(),
+                    border_widths: Edges::all(px(0.0)),
+                    border_color: transparent_black(),
+                    border_style: BorderStyle::default(),
+                });
+            },
+        )
+        .absolute()
+        .right(px(0.0))
+        .top(px(0.0))
+        .h_full()
+        .w(px(BAR_W));
+
+        div()
+            .absolute()
+            .right(px(0.0))
+            .top(px(0.0))
+            .w(px(BAR_W))
+            .h_full()
+            .child(bar)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    let view_h = this.view_h.get().max(1.0);
+                    let content = this.content_h.max(1.0);
+                    if content <= view_h + 0.5 {
+                        return;
+                    }
+                    let track_h = (view_h - 8.0).max(1.0);
+                    let thumb_h = f32::max(30.0, track_h * view_h / content);
+                    let maxs = (content - view_h).max(0.0);
+                    let thumb_top = 4.0
+                        + if maxs <= 0.0 {
+                            0.0
+                        } else {
+                            (track_h - thumb_h) * (this.scroll / maxs)
+                        };
+                    let pos = f32::from(ev.position.y);
+                    if pos >= thumb_top && pos < thumb_top + thumb_h {
+                        this.bar_drag = Some(pos - thumb_top);
+                    } else {
+                        let page = view_h.max(1.0);
+                        let next = if pos < thumb_top {
+                            this.scroll - page
+                        } else {
+                            this.scroll + page
+                        };
+                        this.scroll = next.clamp(0.0, maxs);
+                    }
+                    cx.notify();
+                }),
+            )
+            .on_mouse_move(cx.listener(
+                move |this, ev: &MouseMoveEvent, _, cx| {
+                    let Some(off) = this.bar_drag else {
+                        return;
+                    };
+                    let view_h = this.view_h.get().max(1.0);
+                    let content = this.content_h.max(1.0);
+                    let track_h = (view_h - 8.0).max(1.0);
+                    let thumb_h = f32::max(30.0, track_h * view_h / content);
+                    let span = (track_h - thumb_h).max(1.0);
+                    let maxs = (content - view_h).max(0.0);
+                    let py = (f32::from(ev.position.y) - 4.0 - off).clamp(0.0, span);
+                    this.scroll = maxs * py / span;
+                    cx.notify();
+                },
+            ))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.bar_drag.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            )
     }
 }
 
@@ -266,6 +592,7 @@ impl Render for BranchInspector {
             .iter()
             .filter(|b| is_user_branch(b, &self.my_name, &self.my_email))
             .count();
+        let authors = authors_of(&self.branches);
 
         let header = div()
             .h(px(58.0))
@@ -295,22 +622,23 @@ impl Render for BranchInspector {
             )
             .child(div().flex_1())
             .child(
-                div().on_mouse_up(MouseButton::Left, cx.listener(|_this, _, window, _cx| {
-                    window.remove_window();
-                }))
-                .child(button(
-                    "branch-close",
-                    "Close",
-                    BtnKind::Ghost,
-                    false,
-                    true,
-                    Some(30.0),
-                )),
+                div()
+                    .on_mouse_up(MouseButton::Left, cx.listener(|_this, _, window, _cx| {
+                        window.remove_window();
+                    }))
+                    .child(button(
+                        "branch-close",
+                        "Close",
+                        BtnKind::Ghost,
+                        false,
+                        true,
+                        Some(30.0),
+                    )),
             );
 
         let search_box = div()
             .relative()
-            .w(px(300.0))
+            .w_full()
             .h(px(30.0))
             .flex_none()
             .px(px(9.0))
@@ -327,7 +655,7 @@ impl Render for BranchInspector {
                         .left(px(9.0))
                         .text_size(UI)
                         .text_color(rgb(FAINT))
-                        .child("Search name, author or subject\u{2026}"),
+                        .child("Search branches\u{2026}"),
                 )
             })
             .child(edit_line(&self.query, "", true, UI_FAMILY, UI, TEXT));
@@ -340,13 +668,18 @@ impl Render for BranchInspector {
             .items_center()
             .gap(px(8.0))
             .bg(rgb(BG))
-            .child(search_box)
             .child(
-                self.sort_button(BranchSort::Updated, "branch-sort-updated", cx),
+                div()
+                    .flex_none()
+                    .w(px(260.0))
+                    .min_w(px(180.0))
+                    .child(search_box),
             )
+            .child(self.sort_button(BranchSort::Updated, "branch-sort-updated", cx))
             .child(self.sort_button(BranchSort::Author, "branch-sort-author", cx))
             .child(self.sort_button(BranchSort::Name, "branch-sort-name", cx))
             .child(div().flex_1())
+            .child(self.author_button(cx))
             .child(
                 div()
                     .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
@@ -354,7 +687,7 @@ impl Render for BranchInspector {
                     }))
                     .child(button(
                         "branch-refresh",
-                        "Refresh",
+                        "\u{21bb}",
                         BtnKind::Subtle,
                         true,
                         true,
@@ -362,30 +695,60 @@ impl Render for BranchInspector {
                     )),
             );
 
+        let view_h = {
+            let v = self.view_h.get();
+            if v <= 0.0 {
+                500.0
+            } else {
+                v
+            }
+        };
+        let content_h = rows.len() as f32 * ROW_H;
+        self.content_h = content_h;
+        self.scroll = self.scroll.clamp(0.0, (content_h - view_h).max(0.0));
+
         let mut list = div()
             .id("branch-list")
+            .relative()
             .flex_1()
             .min_h_0()
             .w_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .bg(rgb(SURFACE));
+            .overflow_hidden()
+            .bg(rgb(SURFACE))
+            .on_scroll_wheel(cx.listener(|this, ev: &ScrollWheelEvent, _, cx| {
+                let dy = f32::from(ev.delta.pixel_delta(px(ROW_H)).y);
+                let maxs = this.max_scroll();
+                this.scroll = (this.scroll - dy).clamp(0.0, maxs);
+                cx.notify();
+            }))
+            .child(measure(self.view_h.clone()));
 
         if rows.is_empty() {
             list = list.child(
                 div()
-                    .h(px(120.0))
+                    .absolute()
+                    .left(px(0.0))
+                    .top(px(0.0))
                     .w_full()
+                    .h(px(120.0))
                     .flex()
                     .items_center()
                     .justify_center()
                     .text_size(UI)
                     .text_color(rgb(FAINT))
-                    .child("No branches match the search"),
+                    .child(if total == 0 {
+                        "No branches found"
+                    } else {
+                        "No branches match the filters"
+                    }),
             );
         }
 
         for (pos, &branch_index) in rows.iter().enumerate() {
+            let top = pos as f32 * ROW_H - self.scroll;
+            if top + ROW_H < 0.0 || top > view_h {
+                continue;
+            }
             let branch = &self.branches[branch_index];
             let selected = pos == self.selected;
             let mine = is_user_branch(branch, &self.my_name, &self.my_email);
@@ -398,25 +761,31 @@ impl Render for BranchInspector {
 
             let mut row = div()
                 .id(("branch-row", pos))
-                .relative()
+                .absolute()
+                .left(px(0.0))
+                .top(px(top))
                 .h(px(ROW_H))
                 .w_full()
                 .flex()
                 .flex_col()
                 .justify_center()
                 .gap(px(2.0))
-                .px(px(16.0))
+                .pl(px(16.0))
+                .pr(px(20.0))
                 .when(selected, |d| d.bg(rgb(SELECTION)))
                 .when(!selected && mine, |d| d.bg(rgb(mix(SURFACE, ACCENT, 0.06))))
                 .when(!selected, |d| d.hover(|s| s.bg(rgb(SURFACE2))))
-                .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                    this.selected = pos;
-                    if ev.click_count >= 2 {
-                        this.checkout_selected(window, cx);
-                    } else {
-                        cx.notify();
-                    }
-                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                        this.selected = pos;
+                        if ev.click_count >= 2 {
+                            this.checkout_selected(window, cx);
+                        } else {
+                            cx.notify();
+                        }
+                    }),
+                )
                 .child(
                     div()
                         .flex()
@@ -493,6 +862,8 @@ impl Render for BranchInspector {
             list = list.child(row);
         }
 
+        list = list.child(self.scrollbar(self.scroll, view_h, content_h, cx));
+
         let footer = div()
             .h(px(34.0))
             .flex_none()
@@ -507,7 +878,15 @@ impl Render for BranchInspector {
                 div()
                     .text_size(UI_SMALL)
                     .text_color(rgb(FAINT))
-                    .child(format!("{} of {} shown", rows.len(), total)),
+                    .child(match &self.filter_author {
+                        Some(author) => format!(
+                            "{} of {} shown  \u{00b7}  author: {}",
+                            rows.len(),
+                            total,
+                            short_author(author)
+                        ),
+                        None => format!("{} of {} shown", rows.len(), total),
+                    }),
             )
             .child(
                 div()
@@ -516,7 +895,7 @@ impl Render for BranchInspector {
                     .child("Double-click or Enter to switch  \u{00b7}  Esc closes"),
             );
 
-        div()
+        let mut root = div()
             .size_full()
             .flex()
             .flex_col()
@@ -531,6 +910,24 @@ impl Render for BranchInspector {
             .child(header)
             .child(toolbar)
             .child(list)
-            .child(footer)
+            .child(footer);
+
+        if self.author_menu {
+            let picker = self.author_picker(&authors, cx);
+            root = root.child(
+                div()
+                    .absolute()
+                    .left(px(0.0))
+                    .top(px(0.0))
+                    .size_full()
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                        this.author_menu = false;
+                        cx.notify();
+                    }))
+                    .child(picker),
+            );
+        }
+
+        root
     }
 }

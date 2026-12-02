@@ -10,8 +10,9 @@ All notable changes to EchoGit2 are documented here. Versions follow
 - **Branch inspector** window, opened from the branch selector. It lists every
   local and remote branch with its tip author, relative update time and
   subject, supports searching by name, author or subject, sorts by last
-  update, author or name, and highlights branches authored by you. Double-click
-  or press Enter to switch, Esc to close.
+  update, author or name, and highlights branches authored by you. An author
+  dropdown restricts the list to a single author, and the list has a draggable
+  scrollbar. Double-click or press Enter to switch, Esc to close.
 
 ### Fixed
 
