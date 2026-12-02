@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const NAME: &str = "EchoGit2";
-pub const VERSION: &str = "1.2.2";
+pub const VERSION: &str = "1.3.0";
 pub const TAGLINE: &str = "A fast, friendly Git client \u{2014} no installs, no fuss.";
 
 pub fn title() -> String {

@@ -3,7 +3,7 @@
 All notable changes to EchoGit2 are documented here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.3.0] - 2026-12-02
 
 ### Added
 
@@ -118,6 +118,7 @@ self-contained executable.
 - Welcome screen with recent repositories and drag-and-drop.
 - Window size, splitter position and last repository persistence.
 
+[1.3.0]: https://github.com/Echo-SGA/EchoGit2/compare/v1.2.2...v1.3.0
 [1.2.2]: https://github.com/Echo-SGA/EchoGit2/compare/v1.2.1...v1.2.2
 [1.2.1]: https://github.com/Echo-SGA/EchoGit2/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/Echo-SGA/EchoGit2/compare/v1.1.0...v1.2.0
