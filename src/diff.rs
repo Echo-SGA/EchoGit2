@@ -1,0 +1,95 @@
+//! Diff line classification, from `src/DiffView.cs`.
+
+use crate::theme;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiffKind {
+    Text = 1,
+    Added = 2,
+    Removed = 3,
+    Hunk = 4,
+    Meta = 5,
+    Commit = 6,
+}
+
+impl DiffKind {
+    pub fn color(self) -> u32 {
+        match self {
+            DiffKind::Text => theme::TEXT,
+            DiffKind::Added => theme::GREEN,
+            DiffKind::Removed => theme::RED,
+            DiffKind::Hunk => theme::ACCENT,
+            DiffKind::Meta => theme::MUTED,
+            DiffKind::Commit => theme::YELLOW,
+        }
+    }
+}
+
+pub const MAX_LINES: usize = 6000;
+
+pub fn classify(line: &str) -> DiffKind {
+    if line.starts_with("@@") {
+        return DiffKind::Hunk;
+    }
+    if line.starts_with("diff --git") {
+        return DiffKind::Commit;
+    }
+    if line.starts_with("+++") || line.starts_with("---") {
+        return DiffKind::Meta;
+    }
+    if line.starts_with('+') {
+        return DiffKind::Added;
+    }
+    if line.starts_with('-') {
+        return DiffKind::Removed;
+    }
+    if line.starts_with("commit ") {
+        return DiffKind::Commit;
+    }
+    if line.starts_with("Author:")
+        || line.starts_with("AuthorDate:")
+        || line.starts_with("Commit:")
+        || line.starts_with("CommitDate:")
+        || line.starts_with("Date:")
+        || line.starts_with("index ")
+        || line.starts_with("new file")
+        || line.starts_with("deleted file")
+        || line.starts_with("old mode")
+        || line.starts_with("new mode")
+        || line.starts_with("similarity")
+        || line.starts_with("rename ")
+        || line.starts_with("copy ")
+        || line.starts_with("Binary files")
+    {
+        return DiffKind::Meta;
+    }
+    DiffKind::Text
+}
+
+#[derive(Clone, Debug)]
+pub struct DiffLine {
+    pub text: String,
+    pub kind: DiffKind,
+}
+
+/// Parses a git diff into displayable, colored lines (capped at 6000).
+pub fn parse_diff(diff: &str) -> Vec<DiffLine> {
+    let normalized = diff.replace("\r\n", "\n").replace('\r', "\n");
+    let raw: Vec<&str> = normalized.split('\n').collect();
+    let mut n = raw.len();
+    let truncated = n > MAX_LINES;
+    if truncated {
+        n = MAX_LINES;
+    }
+    let mut lines = Vec::with_capacity(n);
+    for line in raw.iter().take(n) {
+        lines.push(DiffLine { text: (*line).to_string(), kind: classify(line) });
+    }
+    if truncated {
+        if let Some(last) = lines.last_mut() {
+            last.text = format!("\u{2026} diff truncated, {} more lines", raw.len() - MAX_LINES);
+            last.kind = DiffKind::Meta;
+        }
+    }
+    lines
+}

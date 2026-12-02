@@ -1,12 +1,13 @@
-# Build output and scratch
-obj/
-dist/
+# Rust build output
+/target/
+/dist/
 *.exe
 *.ilk
 *.pdb
 
-# Development-only captures
+# Development-only screenshots; the app artwork in assets/ is tracked.
 *.png
+!assets/*.png
 
 # Local editor / OS noise
 .vs/

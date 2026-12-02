@@ -1,30 +1,35 @@
 # EchoGit2
 
-**Version 1.1.0** — a fast, friendly, dark-themed Git client for Windows, with a real interactive Git console.
+**Version 1.2.0** — a fast, friendly, dark-themed Git client for Windows with a
+real interactive Git console.
 
-EchoGit2 is a single small executable that runs out of the box. No installer, no runtime to download, no Electron, no browser engine. It uses the .NET Framework 4.8 that ships with Windows 10 and 11, and drives the `git` you already have installed.
+See [CHANGELOG.md](CHANGELOG.md) for release notes and the history of changes.
 
-![EchoGit2 icon](assets/EchoGit.ico)
+EchoGit2 is a single small executable that runs out of the box: no installer, no
+runtime to download, no Electron, no browser engine. It is written in Rust on
+top of [gpui-kit](https://gpui-kit.com) (the GPUI layer Zed uses) and drives the
+`git` you already have installed.
 
-## Why this stack
-
-| Choice | Reason |
-| --- | --- |
-| **C# / WinForms** | Native Windows UI, instant startup, mature tooling. |
-| **.NET Framework 4.8** | Preinstalled on Windows 10/11 — nothing to install. |
-| **Built-in `csc.exe`** | Compiles with the C# compiler included in Windows; no SDK, no NuGet, no package restore. |
-| **Custom-drawn controls** | Stock WinForms controls are light-themed, so every visible control — buttons, tabs, lists, inputs, menus, dialogs, scrollbars — is drawn by EchoGit2 for one consistent dark UI. |
-| **~140 KB executable** | One file in `dist\EchoGit2.exe`, no dependencies beside Git itself. |
+The project started life as a C# / WinForms application. The Rust port is now
+the only implementation in the tree; the original C# sources remain available
+in the repository's git history.
 
 ## Features
 
 ### Working tree
-- Staged and unstaged changes in two clearly separated groups with colored status badges (`M`, `A`, `D`, `R`, `U`, `?`).
-- Colored diff view for staged, unstaged and untracked files.
-- Stage, unstage, stage all, discard changes and delete untracked files (with confirmation).
+- Staged and unstaged changes in two clearly separated groups with coloured
+  status badges (`M`, `A`, `D`, `R`, `U`, `?`).
+- Coloured diff view for staged, unstaged and untracked files.
+- Stage, unstage, stage all, discard changes and delete untracked files (with
+  confirmation).
 - Rename detection and conflict markers.
-- Colored conflict blocks in the diff view (blue = your side, red = incoming) and an interactive resolver: **Accept current**, **Accept incoming**, **Keep both**, jump between conflicts, accept-all, or edit the marked lines yourself - the VS Code way. Ctrl+S saves, and the resolved file is staged automatically.
-- Binary conflicts and delete/modify conflicts resolve with one-click whole-file choices (take either version, or keep the file deleted).
+- Coloured conflict blocks in the diff view (blue = your side, red = incoming)
+  and an interactive resolver: **Accept current**, **Accept incoming**,
+  **Keep both**, jump between conflicts, accept-all, or edit the marked lines
+  yourself — the VS Code way. Ctrl+S saves, and the resolved file is staged
+  automatically.
+- Binary conflicts and delete/modify conflicts resolve with one-click whole-file
+  choices (take either version, or keep the file deleted).
 - Right-click actions: open file, reveal in Explorer, copy path.
 
 ### Commits and branches
@@ -32,123 +37,113 @@ EchoGit2 is a single small executable that runs out of the box. No installer, no
 - Amend the last commit.
 - Branch dropdown with the current branch checked; switch branches in one click.
 - Create a new branch from HEAD.
-- History list with hash, subject, author and relative time; full commit detail and diff below.
+- History list with hash, subject, author and relative time; full commit detail
+  and diff below.
 
 ### Interactive console
-- A real shell: every command goes through `cmd.exe` in the repository directory, so pipes, flags and scripts all work.
+- A real shell: every command goes through `cmd.exe` in the repository
+  directory, so pipes, flags and scripts all work.
 - Live streaming of stdout **and** stderr with UTF-8 output.
-- Handles `\r` progress updates (fetch/push/clone), ANSI SGR colors and backspace.
-- **stdin is forwarded** while a command runs — interactive commands such as `git add -p`, `git rebase -i` or `git commit` prompts work.
-- **Stop** button (or Ctrl+C) kills the whole process tree.
-- Follows the output while you stay at the bottom; if you scroll up during a long command, the view stays where you put it.
-- Command history with Up/Down, `clear`/`cls`, and `cd` inside the console.
-- Quick chips: `status`, `log`, `fetch`, `pull`, `push`.
-- The file list refreshes automatically when a console command finishes.
+- Handles `\r` progress updates (fetch/push/clone), ANSI SGR colours and
+  backspace.
+- Command history, autocomplete suggestions, stop button and stdin forwarding.
+- Quick commands and one-click copy.
 
-### Remote operations
-- Fetch, Pull and Push stream their progress into the console.
-- Push automatically sets the upstream (`-u origin <branch>`) the first time.
-- Ahead/behind counts and upstream name in the status bar.
-
-### Help
-- Built-in Git guide behind the **Help** button (or `F1`): a chapter list on the left, a readable page in the center, and a diagram on the right. Covers what Git is, the everyday loop, status badges, staging, commits, branches, conflict resolution, remotes, undo/recovery, console tips, shortcuts, FAQ, safety rules, and a four-chapter command reference covering the everyday and plumbing commands.
-- Full guide in **English and Russian**, switchable inside the Help window; the selected language is remembered.
-
-### App
-- Dark title bar on Windows 10/11, with the version shown in the title.
-- Welcome screen with recent repositories (double-click to open), Open button and drag-and-drop support.
-- Custom thin dark scrollbars in the diff, history detail, commit diff and console views — no light system scrollbars anywhere.
-- Window size, splitter position and last repository are remembered in `%APPDATA%\EchoGit2` (settings from an earlier EasyGit install are picked up once).
-- Portable, single-file behavior: run `EchoGit2.exe [path]` to open a repository directly.
+### Guide and settings
+- Built-in bilingual Git guide (EN/RU) with 18 chapters and hand-drawn
+  diagrams.
+- Recent repositories, window size and last repository persisted to
+  `%APPDATA%\EchoGit2`.
+- Light/dark-free by design: one carefully tuned dark theme.
 
 ## Requirements
 
-- Windows 10 or Windows 11 (x64 or ARM64).
-- [Git for Windows](https://git-scm.com/download/win) available in `PATH` (or at the standard install location).
+- Windows 10 or 11 (x64).
+- Git for Windows. It is looked up in `Program Files\Git\cmd\git.exe`,
+  `Program Files (x86)\Git\cmd\git.exe`,
+  `%LOCALAPPDATA%\Programs\Git\cmd\git.exe` and finally on `PATH`.
 
-No .NET SDK, Visual Studio, or package restore is required.
+Nothing else is needed at run time: the build statically links the C runtime, so
+`EchoGit2.exe` is a single file that runs on a clean Windows install.
 
 ## Build
 
-```bat
-build.bat
+```powershell
+# once: Rust with the MSVC toolchain + Visual Studio Build Tools (C++ workload)
+rustup toolchain install stable-x86_64-pc-windows-msvc
+winget install Microsoft.VisualStudio.2022.BuildTools --override "--quiet --wait --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+
+cargo build --release
 ```
 
-or directly:
+The binary is `target\release\echogit.exe`. `build.ps1` (or `build.bat`) wraps
+the same steps and copies the result to `dist\EchoGit2.exe`.
+
+## Tests
+
+The core test harness lives in `src/tests.rs` and runs with:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
+.\run-tests.ps1
+# or directly:
+cargo test
 ```
 
-The output is `dist\EchoGit2.exe`. The build script locates the .NET Framework compiler (`csc.exe`) automatically, builds a multi-size icon from `assets\EchoGit.ico` (the source icon is never modified), embeds the manifest and icon, and reports the resulting size.
+`.\run-tests.ps1 -Smoke` additionally builds the app, launches the real window
+against a repository and checks that it comes up with the expected title.
 
-Source is written in plain C# 5 so the in-box `csc.exe` can compile it — no newer language features.
+It covers the basic functions end to end:
 
-`tools\make-icon.ps1` is a scratch icon generator. It writes `obj\generated-app.ico` and refuses to touch `assets\EchoGit.ico`, which is the icon the app actually ships with.
+- **git layer** — `init`, status parsing, staging/unstaging, commit, log,
+  branches, diffs (staged, unstaged, untracked), discard, `rev-parse`,
+  repository discovery, quoted arguments and commit messages.
+- **diff parsing** — classification of every line kind, CRLF normalisation and
+  the 6000-line cap.
+- **conflicts** — marker parsing (2-way and diff3), malformed regions,
+  current/incoming/base painting, truncation, CP1251 round-trip and binary
+  detection.
+- **console** — ANSI SGR colours, `\r`/`\n` handling, backspace, stderr colour,
+  history navigation.
+- **suggestions** — prefix matching, shell metacharacter handling.
+- **settings** — path helpers and defaults.
+- **guide data** — all 18 chapters in both languages, numbering, captions and
+  every diagram variant.
 
-## Run
+## Layout
 
-```bat
-dist\EchoGit2.exe
-dist\EchoGit2.exe "C:\path\to\repo"
-```
-
-## Keyboard shortcuts
-
-| Shortcut | Action |
+| Module | Responsibility |
 | --- | --- |
-| `Ctrl+O` | Open a repository |
-| `F1` | Open the built-in Git guide (English/Russian) |
-| `F5` | Refresh status, history and branches |
-| `Ctrl+Enter` | Commit |
-| `Ctrl+1` / `Ctrl+2` / `Ctrl+3` | Diff / History / Console tab |
-| `Ctrl+L` | Jump to the console input |
-| `Enter` | Run a console command, or send a line to the running command |
-| `Up` / `Down` | Console command history |
-| `Ctrl+C` | Stop the running console command |
-| `Esc` | Close a dialog |
+| `src/theme.rs` | palette and type scale |
+| `src/ui.rs` | buttons, checkbox, text fields, scrollbars, app logo |
+| `src/git.rs` | git subprocess layer and status/log parsing |
+| `src/diff.rs` | diff line classification |
+| `src/console.rs` | console process pump + ANSI parsing |
+| `src/conflict.rs` | conflict model and painting |
+| `src/resolve.rs` | conflict resolver window |
+| `src/help.rs`, `src/help_data.rs` | guide window, diagrams and text |
+| `src/app.rs`, `src/panels.rs` | main window, menus and actions |
+| `src/settings.rs` | window/recent persistence |
+| `src/suggest.rs` | console command suggestions |
+| `src/tests.rs` | core test harness |
 
-## Project layout
+`help_data.rs` was generated from the original guide text, so the English and
+Russian chapters are identical to the C# version.
 
-```
-src/
-  Program.cs            entry point, crash logging, single-instance-free startup
-  AppInfo.cs            application name and version shown in the title bar
-  Theme.cs              palette, fonts, DPI scaling, drawing helpers, dark title bar
-  Controls.cs           FlatButton, TabStrip, DarkList, DarkTextBox, FlatCheck,
-                        DarkMenu, CardPanel, LogoBox
-  ScrollBars.cs         ScrollBarEx + RichScroll: dark owner-drawn scrollbars that
-                        replace the native ones in the text views
-  DiffView.cs           colored RTF diff renderer
-  ConsolePanel.cs       interactive shell with streaming I/O and stdin
-  Git.cs                Git client: status v2 -z, log, branches, diffs, show,
-                        unmerged stages (ls-files -u, cat-file blob :N:)
-  ConflictResolver.cs   conflict model: parse, accept sides, restore, save
-  ConflictPaint.cs      shared conflict coloring (blue/red RTF backgrounds)
-  ConflictResolverForm.cs  the interactive resolver dialog
-  HelpForm.cs           built-in bilingual Git guide window (chapters + page)
-  HelpText.cs           all English/Russian guide text and captions
-  HelpVisual.cs         hand-drawn GDI+ diagrams for the guide
-  Dialogs.cs            dark message/prompt dialogs and folder picker
-  MainForm.cs           main window, layout, refresh, diff/history tabs, welcome
-  MainForm.Actions.cs   stage/commit/branch/remote actions, menus, settings
-  AssemblyInfo.cs       file version 1.1.0.0
-  app.manifest          DPI awareness, long paths, supported OS
-assets/
-  EchoGit.ico           application icon (source of truth, never rewritten)
-tools/
-  make-icon.ps1         scratch icon generator, writes obj\generated-app.ico
-  create-release.ps1    GitHub Release helper (REST API): publishes the release and
-                        attaches dist\EchoGit2.exe; reads the git credential at runtime
-  screenshot.ps1        UI automation/screenshot helper used during development
-  desktop-shot.ps1      desktop capture helper for menus and dialogs
-build.ps1 / build.bat   compiler invocation
-```
+## Keyboard
 
-## Notes and limitations
+`Ctrl+O` open repository · `F1` help · `F5` refresh · `Ctrl+Enter` commit ·
+`Ctrl+1/2/3` Diff/History/Console · `Ctrl+L` console input ·
+`Up`/`Down` console history · `Ctrl+C` stop a running command · `Esc` close a
+dialog/menu. In the resolver: `Ctrl+S` / `Ctrl+Enter` save, `Esc` cancel.
 
-- The conflict resolver is a single editable view of the conflicted file (VS Code style); a side-by-side or three-column merge view is not offered yet.
-- Binary files show a summary rather than a rendered diff.
-- Credential prompts are handled by Git for Windows (Git Credential Manager); interactive prompts also work in the console.
-- The UI is system-DPI aware and lays out in scaled pixels; it is designed for 100–200% scaling.
-- Console output is trimmed after roughly 250 KB of text so a very chatty command cannot grow the view forever.
+## Notes
+
+- The guide diagrams are drawn with GPUI primitives; they keep the same sizes,
+  positions and palette as the original GDI+ drawings.
+- Text fields use a small built-in editor (caret, selection, clipboard,
+  home/end/arrows, vertical movement) instead of a native `TextBox`; IME
+  composition is not supported.
+- Window and panel metrics are the original logical pixels; GPUI scales them for
+  the monitor DPI automatically.
+- The app icon and in-app logo are pre-scaled per DPI bucket so they stay crisp
+  at 16–256 px (`tools\make-icon.ps1`, `tools\make-logo.ps1`).

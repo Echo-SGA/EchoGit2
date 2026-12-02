@@ -1,0 +1,1624 @@
+//! Application state and the main window, ported from `MainForm.cs`.
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+use crate::conflict::{self, Choice, ConflictDoc, DocMode};
+use crate::console::{self, Console, ConsoleEvent};
+use crate::diff::{self, DiffKind, DiffLine};
+use crate::git::{self, ChangeItem, CommitInfo, GitClient, RepoStatus};
+use crate::settings::{self, Settings};
+use crate::theme::*;
+use crate::ui::*;
+
+// ---------------------------------------------------------------- models
+
+#[derive(Clone, Debug)]
+pub enum ChangeRow {
+    Header(String),
+    Item {
+        path: String,
+        name: String,
+        dir: String,
+        badge: char,
+        color: u32,
+        staged: bool,
+        orig: String,
+        untracked: bool,
+        conflicted: bool,
+    },
+}
+
+impl ChangeRow {
+    pub fn path(&self) -> Option<&str> {
+        match self {
+            ChangeRow::Header(_) => None,
+            ChangeRow::Item { path, .. } => Some(path),
+        }
+    }
+    pub fn is_header(&self) -> bool {
+        matches!(self, ChangeRow::Header(_))
+    }
+    pub fn staged(&self) -> bool {
+        matches!(self, ChangeRow::Item { staged, .. } if *staged)
+    }
+    pub fn conflicted(&self) -> bool {
+        matches!(self, ChangeRow::Item { conflicted, .. } if *conflicted)
+    }
+    pub fn untracked(&self) -> bool {
+        matches!(self, ChangeRow::Item { untracked, .. } if *untracked)
+    }
+    pub fn orig(&self) -> String {
+        match self {
+            ChangeRow::Item { orig, .. } => orig.clone(),
+            _ => String::new(),
+        }
+    }
+    pub fn uid(&self) -> String {
+        match self {
+            ChangeRow::Header(t) => format!("h:{t}"),
+            ChangeRow::Item { path, .. } => format!("i:{path}"),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct DocLine {
+    pub text: String,
+    pub color: u32,
+    pub bg: Option<u32>,
+}
+
+pub struct DocView {
+    pub lines: Vec<DocLine>,
+    pub scroll: f32,
+    pub hot: bool,
+    pub dragging: bool,
+    pub drag_off: f32,
+    pub view_h: Rc<Cell<f32>>,
+    pub empty: Option<String>,
+}
+
+impl Default for DocView {
+    fn default() -> Self {
+        Self {
+            lines: vec![],
+            scroll: 0.0,
+            hot: false,
+            dragging: false,
+            drag_off: 0.0,
+            view_h: Rc::new(Cell::new(0.0)),
+            empty: None,
+        }
+    }
+}
+
+impl DocView {
+    pub fn message(text: impl Into<String>, color: u32) -> Self {
+        let mut v = Self::default();
+        v.set_message(text, color);
+        v
+    }
+
+    pub fn set_message(&mut self, text: impl Into<String>, color: u32) {
+        self.lines = vec![DocLine { text: text.into(), color, bg: None }];
+        self.empty = None;
+        self.scroll = 0.0;
+    }
+
+    pub fn set_diff(&mut self, text: &str) {
+        if text.trim().is_empty() {
+            self.set_message("No changes to show.", MUTED);
+            return;
+        }
+        let parsed: Vec<DiffLine> = diff::parse_diff(text);
+        self.lines = parsed
+            .into_iter()
+            .map(|l| DocLine { text: l.text, color: l.kind.color(), bg: None })
+            .collect();
+        self.empty = None;
+        self.scroll = 0.0;
+    }
+
+    pub fn set_conflict_preview(&mut self, text: &str) {
+        if text.is_empty() {
+            self.set_message("The file is deleted on one side.", MUTED);
+            return;
+        }
+        let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+        let lines: Vec<String> = normalized.split('\n').map(|s| s.to_string()).collect();
+        self.lines = conflict::paint_lines(&lines, diff::MAX_LINES)
+            .into_iter()
+            .map(|l| {
+                let (color, bg) = l.kind.colors();
+                DocLine { text: l.text, color, bg }
+            })
+            .collect();
+        self.scroll = 0.0;
+    }
+
+    pub fn content_h(&self) -> f32 {
+        self.lines.len() as f32 * ROW_H
+    }
+
+    pub fn max_scroll(&self) -> f32 {
+        (self.content_h() - self.view_h.get()).max(0.0)
+    }
+}
+
+pub const ROW_H: f32 = 17.0;
+
+#[derive(Clone, Debug, Default)]
+pub struct ListState {
+    pub scroll: f32,
+    pub hot: bool,
+    pub dragging: bool,
+    pub drag_off: f32,
+    pub hover: Option<usize>,
+    pub view_h: Rc<Cell<f32>>,
+    pub content_h: f32,
+}
+
+impl ListState {
+    pub fn content_h(&self) -> f32 {
+        self.content_h
+    }
+}
+
+// ---------------------------------------------------------------- menus / dialogs
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum MenuAction {
+    NewBranch,
+    Fetch,
+    Checkout(String),
+    Stage,
+    Unstage,
+    Discard,
+    Resolve,
+    OpenFile,
+    RevealPath(String),
+    CopyPath(String),
+    CopyHash(String),
+    CopySubject(String),
+    ShowInConsole(String),
+    OpenRecent(String),
+    RemoveRecent(String),
+    None,
+}
+
+#[derive(Clone, Debug)]
+pub struct MenuItem {
+    pub label: String,
+    pub checked: bool,
+    pub separator: bool,
+    pub action: MenuAction,
+}
+
+#[derive(Clone, Debug)]
+pub struct Menu {
+    pub x: f32,
+    pub y: f32,
+    pub items: Vec<MenuItem>,
+    pub width: f32,
+}
+
+impl Menu {
+    pub fn new(x: f32, y: f32) -> Self {
+        Self { x, y, items: Vec::new(), width: 220.0 }
+    }
+    pub fn item(mut self, label: impl Into<String>, action: MenuAction) -> Self {
+        self.items.push(MenuItem { label: label.into(), checked: false, separator: false, action });
+        self
+    }
+    pub fn checked(mut self, label: impl Into<String>, action: MenuAction) -> Self {
+        self.items.push(MenuItem { label: label.into(), checked: true, separator: false, action });
+        self
+    }
+    pub fn separator(mut self) -> Self {
+        self.items.push(MenuItem { label: String::new(), checked: false, separator: true, action: MenuAction::None });
+        self
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Pending {
+    InitRepo(String),
+    Discard(ChangeItem),
+    KeepDeleted(String),
+    RestoreOriginal,
+    CloseResolver,
+    Quit,
+    None,
+}
+
+#[derive(Clone, Debug)]
+pub struct Modal {
+    pub title: String,
+    pub message: String,
+    pub ok: String,
+    pub cancel: Option<String>,
+    pub danger: bool,
+    pub details: Option<String>,
+    pub prompt: Option<TextEdit>,
+    pub pending: Option<Pending>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Focus {
+    None,
+    Commit,
+    Console,
+    Prompt,
+}
+
+// ---------------------------------------------------------------- app
+
+pub struct EchoApp {
+    pub git: GitClient,
+    pub repo: Option<String>,
+    pub status: Option<RepoStatus>,
+    pub commits: Vec<CommitInfo>,
+    pub branches: Vec<String>,
+    pub git_version: String,
+    pub tab: usize,
+    pub busy: bool,
+    pub working_text: Option<String>,
+    pub toast: Option<(String, bool, u64)>,
+    pub toast_seq: u64,
+    pub default_status_right: String,
+
+    pub change_rows: Vec<ChangeRow>,
+    pub changes: ListState,
+    pub sel_change: Option<usize>,
+    pub history: ListState,
+    pub sel_commit: Option<usize>,
+    pub recent: ListState,
+    pub recent_paths: Vec<String>,
+    pub recent_sel: Option<usize>,
+
+    pub commit_edit: TextEdit,
+    pub amend: bool,
+
+    pub diff: DocView,
+    pub commit_diff: DocView,
+    pub conflict_preview: Option<ConflictDoc>,
+
+    pub console: Console,
+    pub console_scroll: ListState,
+    pub console_started: Option<Instant>,
+    pub console_finished_toast: Option<String>,
+
+    pub split: f32,
+    pub history_split: f32,
+    pub drag_split: Option<u8>,
+
+    pub help_lang: String,
+    pub menu: Option<Menu>,
+    pub menu_anchor: Option<(f32, f32, bool)>,
+    pub modal: Option<Modal>,
+    pub modal_prompt_is_branch: bool,
+    pub focus: Focus,
+    pub focus_handle: FocusHandle,
+    pub settings: Settings,
+    pub diff_host_h: Rc<Cell<f32>>,
+    pub history_host_h: Rc<Cell<f32>>,
+    pub window_size: Size<Pixels>,
+    pub maximized: bool,
+    pub bar_hot: Option<u8>,
+    pub bar_drag: Option<(u8, f32)>,
+    pub quit: bool,
+    pub resolvers: usize,
+    pub last_title: String,
+}
+
+impl EchoApp {
+    pub fn new(start_path: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let settings = settings::load_settings();
+        let git_version = git::git_version();
+        let focus_handle = cx.focus_handle();
+        let mut app = Self {
+            git: GitClient::new(""),
+            repo: None,
+            status: None,
+            commits: Vec::new(),
+            branches: Vec::new(),
+            git_version,
+            tab: 0,
+            busy: false,
+            working_text: None,
+            toast: None,
+            toast_seq: 0,
+            default_status_right: String::new(),
+            change_rows: Vec::new(),
+            changes: ListState::default(),
+            sel_change: None,
+            history: ListState::default(),
+            sel_commit: None,
+            recent: ListState::default(),
+            recent_paths: Vec::new(),
+            recent_sel: None,
+            commit_edit: TextEdit::default(),
+            amend: false,
+            diff: DocView::message("Select a changed file to view its diff.", MUTED),
+            commit_diff: DocView::message("Select a commit to see its details.", MUTED),
+            conflict_preview: None,
+            console: Console::default(),
+            console_scroll: ListState::default(),
+            console_started: None,
+            console_finished_toast: None,
+            split: settings.split.map(|v| v as f32).unwrap_or(-1.0),
+            history_split: 0.52,
+            drag_split: None,
+            help_lang: settings.help_lang.clone(),
+            menu: None,
+            menu_anchor: None,
+            modal: None,
+            modal_prompt_is_branch: false,
+            focus: Focus::None,
+            focus_handle,
+            settings: settings.clone(),
+            diff_host_h: Rc::new(Cell::new(0.0)),
+            history_host_h: Rc::new(Cell::new(0.0)),
+            window_size: size(px(1300.0), px(840.0)),
+            maximized: settings.maximized,
+            bar_hot: None,
+            bar_drag: None,
+            quit: false,
+            resolvers: 0,
+            last_title: String::new(),
+        };
+        window.focus(&app.focus_handle, cx);
+        let weak = cx.weak_entity();
+        cx.on_window_closed(move |cx, _id| {
+            let _ = weak.update(cx, |this, _cx| {
+                settings::save_settings(
+                    this.repo.as_deref(),
+                    f32::from(this.window_size.width),
+                    f32::from(this.window_size.height),
+                    this.maximized,
+                    this.split.max(0.0) as i32,
+                    &this.help_lang,
+                );
+            });
+        });
+        app.default_status_right = if app.git_version.is_empty() {
+            format!("{} {}", settings::NAME, settings::VERSION)
+        } else {
+            format!("{}  \u{00b7}  {} {}", app.git_version, settings::NAME, settings::VERSION)
+        };
+
+        let initial = start_path.clone().or_else(|| settings.last_repo.clone());
+        let interactive = app.settings.last_repo.is_none();
+        let _ = interactive;
+        if let Some(path) = initial {
+            app.open_repo(&path, cx, start_path.is_some());
+        } else {
+            app.refresh_recent();
+        }
+        app
+    }
+
+    // ------------------------------------------------------------ helpers
+
+    pub fn toast(&mut self, text: impl Into<String>, error: bool, cx: &mut Context<Self>) {
+        self.toast_seq += 1;
+        let seq = self.toast_seq;
+        self.toast = Some((text.into(), error, seq));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(6)).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.toast.as_ref().map(|t| t.2) == Some(seq) {
+                    this.toast = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn set_working(&mut self, working: bool, text: Option<String>, cx: &mut Context<Self>) {
+        self.busy = working;
+        self.working_text = if working { text } else { None };
+        cx.notify();
+    }
+
+    pub fn active_repo(&self) -> Option<&str> {
+        self.repo.as_deref()
+    }
+
+    fn ensure_git(&self) -> GitClient {
+        GitClient::new(self.repo.clone().unwrap_or_default())
+    }
+
+    pub fn refresh_recent(&mut self) {
+        self.recent_paths = settings::read_recent();
+        self.recent.scroll = 0.0;
+        if self.recent_sel.map(|i| i >= self.recent_paths.len()).unwrap_or(false) {
+            self.recent_sel = None;
+        }
+    }
+
+    // ------------------------------------------------------------ repo handling
+
+    pub fn open_repo(&mut self, path: &str, cx: &mut Context<Self>, interactive: bool) {
+        let root = match git::resolve_root(path) {
+            Some(r) => r,
+            None => {
+                if interactive {
+                    self.modal = Some(Modal {
+                        title: "Not a repository".into(),
+                        message: format!(
+                            "\"{path}\" is not inside a Git repository.\n\nInitialize a new repository here?"
+                        ),
+                        ok: "Initialize".into(),
+                        cancel: Some("Cancel".into()),
+                        danger: false,
+                        details: None,
+                        prompt: None,
+                        pending: Some(Pending::InitRepo(path.to_string())),
+                    });
+                    cx.notify();
+                }
+                return;
+            }
+        };
+        self.enter_repo(root, cx);
+    }
+
+    fn enter_repo(&mut self, root: String, cx: &mut Context<Self>) {
+        self.repo = Some(root.clone());
+        self.git = GitClient::new(root.clone());
+        settings::add_recent(&root);
+        self.refresh_recent();
+        self.console.work_dir = root.clone();
+        self.console.banner();
+        self.sel_change = None;
+        self.diff = DocView::message("Select a changed file to view its diff.", MUTED);
+        self.commit_diff = DocView::message("Select a commit to see its details.", MUTED);
+        self.split = -1.0;
+        self.refresh_all(false, cx);
+        cx.notify();
+    }
+
+    pub fn init_repo(&mut self, path: &str, cx: &mut Context<Self>) {
+        let client = GitClient::new(path);
+        let r = client.run("init");
+        if !r.ok() {
+            self.show_error("Could not initialize", "Git could not initialize a repository here.", Some(r.text()), cx);
+            return;
+        }
+        self.open_repo(path, cx, false);
+    }
+
+    pub fn show_error(&mut self, title: &str, message: &str, details: Option<String>, cx: &mut Context<Self>) {
+        self.modal = Some(Modal {
+            title: title.into(),
+            message: message.into(),
+            ok: "Close".into(),
+            cancel: None,
+            danger: false,
+            details,
+            prompt: None,
+            pending: None,
+        });
+        cx.notify();
+    }
+
+    pub fn confirm(&mut self, title: &str, message: &str, ok: &str, danger: bool, pending: Pending, cx: &mut Context<Self>) {
+        self.modal = Some(Modal {
+            title: title.into(),
+            message: message.into(),
+            ok: ok.into(),
+            cancel: Some("Cancel".into()),
+            danger,
+            details: None,
+            prompt: None,
+            pending: Some(pending),
+        });
+        cx.notify();
+    }
+
+    pub fn prompt(&mut self, title: &str, message: &str, initial: &str, pending: Pending, cx: &mut Context<Self>) {
+        self.modal = Some(Modal {
+            title: title.into(),
+            message: message.into(),
+            ok: "OK".into(),
+            cancel: Some("Cancel".into()),
+            danger: false,
+            details: None,
+            prompt: Some(TextEdit::with(initial)),
+            pending: Some(pending),
+        });
+        self.focus = Focus::Prompt;
+        cx.notify();
+    }
+
+    // ------------------------------------------------------------ data refresh
+
+    pub fn refresh_all(&mut self, show_busy: bool, cx: &mut Context<Self>) {
+        let Some(root) = self.repo.clone() else { return };
+        if show_busy {
+            self.set_working(true, Some("Refreshing\u{2026}".into()), cx);
+        }
+        let token_git = self.ensure_git();
+        cx.spawn(async move |this, cx| {
+            let (st, log, br) = cx
+                .background_executor()
+                .spawn(async move {
+                    let st = token_git.get_status();
+                    let log = token_git.get_log(250);
+                    let br = token_git.get_branches();
+                    (st, log, br)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.repo.as_deref() != Some(root.as_str()) {
+                    return;
+                }
+                this.status = Some(st);
+                this.commits = log;
+                this.branches = br;
+                this.populate_changes(cx);
+                this.populate_history(cx);
+                if show_busy {
+                    this.set_working(false, None, cx);
+                    this.toast("Up to date", false, cx);
+                } else {
+                    this.set_working(false, None, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn populate_changes(&mut self, cx: &mut Context<Self>) {
+        let mut rows = Vec::new();
+        let mut staged = 0;
+        let mut unstaged = 0;
+        if let Some(st) = &self.status {
+            staged = st.items.iter().filter(|c| c.staged()).count();
+            unstaged = st.items.iter().filter(|c| c.unstaged() || c.untracked()).count();
+            if staged > 0 {
+                rows.push(ChangeRow::Header(format!("Staged  \u{00b7}  {staged}")));
+                for c in st.items.iter().filter(|c| c.staged()) {
+                    rows.push(Self::change_row(c, true));
+                }
+            }
+            if unstaged > 0 {
+                rows.push(ChangeRow::Header(format!("Changes  \u{00b7}  {unstaged}")));
+                for c in st.items.iter().filter(|c| c.unstaged() || c.untracked()) {
+                    rows.push(Self::change_row(c, false));
+                }
+            }
+        }
+        let old_uid = self
+            .sel_change
+            .and_then(|i| self.change_rows.get(i))
+            .map(|r| r.uid());
+        self.change_rows = rows;
+        self.sel_change = old_uid.and_then(|uid| self.change_rows.iter().position(|r| r.uid() == uid && !r.is_header()));
+        self.changes.scroll = 0.0;
+        self.show_selected_diff(false, false, cx);
+    }
+
+    fn change_row(c: &ChangeItem, staged: bool) -> ChangeRow {
+        let mut code = if staged {
+            c.x
+        } else if c.untracked() {
+            '?'
+        } else {
+            c.y
+        };
+        if code == '.' || code == ' ' {
+            code = 'M';
+        }
+        if c.conflicted() {
+            code = 'U';
+        }
+        let (name, dir) = match c.path.rfind('/') {
+            Some(i) => (c.path[i + 1..].to_string(), c.path[..i].to_string()),
+            None => (c.path.clone(), String::new()),
+        };
+        let mut name = name;
+        if !c.orig_path.is_empty() {
+            let on = c.orig_path.rsplit('/').next().unwrap_or(&c.orig_path);
+            name = format!("{on} \u{2192} {name}");
+        }
+        ChangeRow::Item {
+            path: c.path.clone(),
+            name,
+            dir,
+            badge: code,
+            color: badge_color(code),
+            staged,
+            orig: c.orig_path.clone(),
+            untracked: c.untracked(),
+            conflicted: c.conflicted(),
+        }
+    }
+
+    pub fn populate_history(&mut self, cx: &mut Context<Self>) {
+        self.history.scroll = 0.0;
+        if self.commits.is_empty() {
+            self.sel_commit = None;
+            self.commit_diff.set_message("No commits yet.", MUTED);
+        } else if self.sel_commit.is_none() {
+            self.sel_commit = Some(0);
+            self.show_commit_diff(0, false, false, cx);
+        }
+    }
+
+    // ------------------------------------------------------------ selection / diffs
+
+    pub fn show_selected_diff(&mut self, switch_tab: bool, force: bool, cx: &mut Context<Self>) {
+        let _ = force;
+        let Some(idx) = self.sel_change else {
+            self.diff = DocView::message("Select a changed file on the left to see its diff here.", MUTED);
+            return;
+        };
+        let Some(row) = self.change_rows.get(idx).cloned() else { return };
+        let ChangeRow::Item { path, staged, untracked, conflicted, .. } = row else { return };
+        if switch_tab && self.tab != 0 {
+            self.tab = 0;
+        }
+        let Some(root) = self.repo.clone() else { return };
+        let git = self.ensure_git();
+        let path2 = path.clone();
+        cx.spawn(async move |this, cx| {
+            let text = cx
+                .background_executor()
+                .spawn(async move {
+                    if conflicted {
+                        let full = std::path::Path::new(&root).join(path2.replace('/', "\\"));
+                        std::fs::read_to_string(full).unwrap_or_default()
+                    } else if staged {
+                        git.diff_cached(&path2)
+                    } else if untracked {
+                        git.diff_untracked(&path2)
+                    } else {
+                        git.diff_worktree(&path2)
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.sel_change != Some(idx) {
+                    return;
+                }
+                if conflicted {
+                    if conflict::looks_binary(&text) {
+                        this.diff.set_message("Binary file conflict - use Resolve conflict to pick a version.", MUTED);
+                    } else {
+                        this.diff.set_conflict_preview(&text);
+                    }
+                } else {
+                    this.diff.set_diff(&text);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn show_commit_diff(&mut self, idx: usize, _force: bool, _switch: bool, cx: &mut Context<Self>) {
+        let Some(c) = self.commits.get(idx).cloned() else { return };
+        let git = self.ensure_git();
+        let hash = c.hash.clone();
+        cx.spawn(async move |this, cx| {
+            let text = cx
+                .background_executor()
+                .spawn(async move { git.show_commit(&hash) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.sel_commit != Some(idx) {
+                    return;
+                }
+                this.commit_diff.set_diff(&text);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    // ------------------------------------------------------------ git actions
+
+    fn run_git_action(&mut self, args: String, ok_message: Option<String>, cx: &mut Context<Self>) {
+        let Some(root) = self.repo.clone() else { return };
+        if self.busy {
+            return;
+        }
+        self.console.echo_git(&args);
+        self.set_working(true, Some("Running git\u{2026}".into()), cx);
+        let git = GitClient::new(root);
+        let args2 = args.clone();
+        let args3 = args.clone();
+        cx.spawn(async move |this, cx| {
+            let r = cx.background_executor().spawn(async move { git.run(&args2) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.set_working(false, None, cx);
+                if !r.ok() {
+                    this.console.note(&r.text(), true);
+                    let first = args3.split(' ').next().unwrap_or(&args).to_string();
+                    this.show_error("Git error", &format!("git {first} failed."), Some(r.text()), cx);
+                } else if let Some(m) = ok_message {
+                    this.toast(m, false, cx);
+                }
+                this.refresh_all(false, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn stage_selected(&mut self, cx: &mut Context<Self>) {
+        let Some(idx) = self.sel_change else { return };
+        let Some(row) = self.change_rows.get(idx) else { return };
+        if row.staged() || row.is_header() {
+            return;
+        }
+        let path = row.path().unwrap_or("").to_string();
+        self.run_git_action(format!("add -A -- {}", git::quote(&path)), Some("Staged".into()), cx);
+    }
+
+    pub fn unstage_selected(&mut self, cx: &mut Context<Self>) {
+        let Some(idx) = self.sel_change else { return };
+        let Some(row) = self.change_rows.get(idx).cloned() else { return };
+        if !row.staged() {
+            return;
+        }
+        let path = row.path().unwrap_or("").to_string();
+        let Some(root) = self.repo.clone() else { return };
+        self.console.echo_git(&format!("reset -q HEAD -- {}", git::quote(&path)));
+        self.set_working(true, Some("Unstaging\u{2026}".into()), cx);
+        let git = GitClient::new(root);
+        cx.spawn(async move |this, cx| {
+            let r = cx.background_executor().spawn(async move { git.unstage(&path) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.set_working(false, None, cx);
+                if !r.ok() {
+                    this.console.note(&r.text(), true);
+                    this.show_error("Git error", "Could not unstage this file.", Some(r.text()), cx);
+                }
+                this.refresh_all(false, cx);
+            });
+        })
+        .detach();
+    }
+
+    pub fn stage_all(&mut self, cx: &mut Context<Self>) {
+        let nothing = self.status.as_ref().map(|s| s.items.is_empty()).unwrap_or(true);
+        if nothing {
+            self.toast("Nothing to stage", false, cx);
+            return;
+        }
+        self.run_git_action("add -A".into(), Some("Staged all changes".into()), cx);
+    }
+
+    pub fn discard_selected(&mut self, cx: &mut Context<Self>) {
+        let Some(idx) = self.sel_change else { return };
+        let Some(row) = self.change_rows.get(idx).cloned() else { return };
+        if row.staged() {
+            return;
+        }
+        let ChangeRow::Item { path, untracked, .. } = row else { return };
+        let what = if untracked { "Delete the untracked file" } else { "Discard all changes in" };
+        let title = if untracked { "Delete file" } else { "Discard changes" };
+        let ok = if untracked { "Delete" } else { "Discard" };
+        let item = ChangeItem {
+            path: path.clone(),
+            orig_path: String::new(),
+            x: if untracked { '?' } else { '.' },
+            y: if untracked { '?' } else { 'M' },
+        };
+        self.confirm(
+            title,
+            &format!("{what} \"{path}\"?\n\nThis cannot be undone."),
+            ok,
+            true,
+            Pending::Discard(item),
+            cx,
+        );
+    }
+
+    pub fn do_discard(&mut self, item: ChangeItem, cx: &mut Context<Self>) {
+        let Some(root) = self.repo.clone() else { return };
+        self.console.echo_git(&format!(
+            "{}{}",
+            if item.untracked() { "delete " } else { "checkout -- " },
+            git::quote(&item.path)
+        ));
+        self.set_working(true, Some("Discarding\u{2026}".into()), cx);
+        let git = GitClient::new(root);
+        let untracked = item.untracked();
+        cx.spawn(async move |this, cx| {
+            let r = cx.background_executor().spawn(async move { git.discard(&item) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.set_working(false, None, cx);
+                if !r.ok() {
+                    this.console.note(&r.text(), true);
+                    this.show_error("Could not discard", "The file could not be restored.", Some(r.text()), cx);
+                } else {
+                    this.toast(if untracked { "File deleted" } else { "Changes discarded" }, false, cx);
+                }
+                this.refresh_all(false, cx);
+            });
+        })
+        .detach();
+    }
+
+    pub fn commit(&mut self, cx: &mut Context<Self>) {
+        if self.repo.is_none() || self.busy {
+            return;
+        }
+        let msg = self.commit_edit.text.trim().to_string();
+        let amend = self.amend;
+        if msg.is_empty() && !amend {
+            self.toast("Write a commit message first", true, cx);
+            self.focus = Focus::Commit;
+            return;
+        }
+        if !amend && self.status.as_ref().map(|s| s.staged_count()).unwrap_or(0) == 0 {
+            self.toast("Stage some changes first", true, cx);
+            return;
+        }
+        let args = if amend {
+            if msg.is_empty() { "commit --amend --no-edit".to_string() } else { "commit --amend -F -".to_string() }
+        } else {
+            "commit -F -".to_string()
+        };
+        let stdin = if msg.is_empty() { None } else { Some(format!("{msg}\n")) };
+        let Some(root) = self.repo.clone() else { return };
+        self.console.echo_git(&args);
+        self.set_working(true, Some("Committing\u{2026}".into()), cx);
+        let git = GitClient::new(root);
+        cx.spawn(async move |this, cx| {
+            let r = cx
+                .background_executor()
+                .spawn(async move { git.run_full(&args, 120_000, stdin.as_deref()) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.set_working(false, None, cx);
+                if !r.ok() {
+                    this.console.note(&r.text(), true);
+                    let text = r.text();
+                    if text.to_lowercase().contains("nothing to commit") {
+                        this.toast("Nothing staged to commit", true, cx);
+                        return;
+                    }
+                    this.show_error("Commit failed", "Git could not create the commit.", Some(text), cx);
+                    return;
+                }
+                this.commit_edit.clear();
+                this.amend = false;
+                this.focus = Focus::None;
+                this.toast("Commit created", false, cx);
+                this.refresh_all(false, cx);
+            });
+        })
+        .detach();
+    }
+
+    pub fn checkout(&mut self, branch: &str, cx: &mut Context<Self>) {
+        if self.status.as_ref().map(|s| s.branch.as_str()) == Some(branch) {
+            return;
+        }
+        self.run_git_action(format!("checkout {}", git::quote(branch)), Some(format!("Switched to {branch}")), cx);
+    }
+
+    pub fn new_branch(&mut self, cx: &mut Context<Self>) {
+        self.modal = Some(Modal {
+            title: "New branch".into(),
+            message: "Create a new branch from the current HEAD.\nName it without spaces:".into(),
+            ok: "OK".into(),
+            cancel: Some("Cancel".into()),
+            danger: false,
+            details: None,
+            prompt: Some(TextEdit::default()),
+            pending: Some(Pending::None),
+        });
+        self.modal_prompt_is_branch = true;
+        self.focus = Focus::Prompt;
+        cx.notify();
+    }
+
+    pub fn show_branch_menu_at(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
+        let cur = self.status.as_ref().map(|s| s.branch.clone()).unwrap_or_default();
+        let mut menu = Menu::new(x, y)
+            .item("New branch\u{2026}", MenuAction::NewBranch)
+            .item("Fetch all", MenuAction::Fetch)
+            .separator();
+        for b in &self.branches {
+            if *b == cur {
+                menu = menu.checked(b.clone(), MenuAction::Checkout(b.clone()));
+            } else {
+                menu = menu.item(b.clone(), MenuAction::Checkout(b.clone()));
+            }
+        }
+        if self.branches.is_empty() {
+            menu = menu.item("(no branches)", MenuAction::None);
+        }
+        menu.width = 260.0;
+        self.menu = Some(menu);
+        cx.notify();
+    }
+
+    pub fn run_console_command(&mut self, cmd: String, ok_text: Option<String>, cx: &mut Context<Self>) {
+        if self.repo.is_none() || self.busy {
+            return;
+        }
+        self.tab = 2;
+        self.focus = Focus::Console;
+        self.set_working(true, Some("Running\u{2026}".into()), cx);
+        self.start_console(cmd, ok_text, cx);
+    }
+
+    pub fn start_console(&mut self, cmd: String, ok_text: Option<String>, cx: &mut Context<Self>) {
+        let cmd = cmd.trim().to_string();
+        if cmd.is_empty() {
+            return;
+        }
+        self.console.suggestions.clear();
+        if self.console.running {
+            self.console.write_line("A command is already running \u{2014} press Stop first.", YELLOW);
+            return;
+        }
+        if cmd.eq_ignore_ascii_case("clear") || cmd.eq_ignore_ascii_case("cls") {
+            self.console.clear();
+            cx.notify();
+            return;
+        }
+        if cmd.eq_ignore_ascii_case("cd") {
+            let wd = self.console.work_dir.clone();
+            self.console.write_line(&wd, MUTED);
+            cx.notify();
+            return;
+        }
+        if let Some(rest) = cmd.strip_prefix("cd ").or_else(|| cmd.strip_prefix("CD ")) {
+            let dir = rest.trim().trim_matches('"');
+            let base = if std::path::Path::new(dir).is_absolute() {
+                std::path::PathBuf::from(dir)
+            } else {
+                std::path::Path::new(&self.console.work_dir).join(dir)
+            };
+            match std::fs::canonicalize(&base) {
+                Ok(p) if p.is_dir() => {
+                    let s = p.to_string_lossy().into_owned();
+                    let s = s.trim_start_matches("\\\\?\\").to_string();
+                    self.console.work_dir = s.clone();
+                    self.console.write_line(&s, MUTED);
+                }
+                _ => self.console.write_line(&format!("Not a directory: {dir}"), RED),
+            }
+            cx.notify();
+            return;
+        }
+
+        self.console.add_history(&cmd);
+        self.console.write("> ", ACCENT);
+        self.console.write(&cmd, TEXT);
+        self.console.new_line();
+        self.console_scroll.scroll = f32::MAX;
+
+        let (rx, pid) = console::spawn_command(&cmd, &self.console.work_dir, self.console.stdin.clone());
+        self.console.running = true;
+        self.console.pid = Some(pid);
+        self.console_started = Some(Instant::now());
+        self.console_finished_toast = ok_text;
+        self.console.error_tail = None;
+        self.console.scroll = f32::MAX;
+
+        cx.spawn(async move |this, cx| {
+            let mut done = false;
+            while !done {
+                let mut events = Vec::new();
+                loop {
+                    match rx.try_recv() {
+                        Ok(ev) => {
+                            let finished = matches!(ev, ConsoleEvent::Finished(_) | ConsoleEvent::Failed(_));
+                            events.push(ev);
+                            if finished {
+                                break;
+                            }
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                            done = true;
+                            break;
+                        }
+                    }
+                }
+                if !events.is_empty() {
+                    let _ = this.update(cx, |this, cx| {
+                        for ev in events {
+                            match ev {
+                                ConsoleEvent::Chunk(text, is_err) => this.console.apply_chunk(&text, is_err),
+                                ConsoleEvent::StdoutDone => {}
+                                ConsoleEvent::Finished(code) => {
+                                    this.finish_console(code, cx);
+                                }
+                                ConsoleEvent::Failed(e) => {
+                                    this.console.write_line(&e, RED);
+                                    this.finish_console(-1, cx);
+                                }
+                            }
+                        }
+                        cx.notify();
+                    });
+                }
+                if done {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_millis(30)).await;
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn finish_console(&mut self, code: i32, cx: &mut Context<Self>) {
+        if !self.console.running {
+            return;
+        }
+        self.console.running = false;
+        self.console.pid = None;
+        *self.console.stdin.lock().unwrap() = None;
+        if !self.console.lines.last().map(|l| l.runs.is_empty()).unwrap_or(true) {
+            self.console.new_line();
+        }
+        let secs = self.console_started.map(|s| s.elapsed().as_secs_f64()).unwrap_or(0.0);
+        if code != 0 {
+            self.console.write_line(&format!("\u{2716} exit {code}   ({secs:.1}s)"), RED);
+        } else {
+            self.console.write_line(&format!("\u{2713} done   ({secs:.1}s)"), DONE_GREEN);
+        }
+        self.console.scroll = f32::MAX;
+        self.set_working(false, None, cx);
+        if code == 0 {
+            if let Some(ok) = self.console_finished_toast.clone() {
+                self.toast(ok, false, cx);
+            }
+        }
+        self.console_finished_toast = None;
+        if self.repo.is_some() {
+            self.refresh_all(false, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn stop_console(&mut self, cx: &mut Context<Self>) {
+        if let Some(pid) = self.console.pid {
+            console::kill_tree(pid);
+            self.console.note("Stopped by user.", true);
+            cx.notify();
+        }
+    }
+
+    pub fn copy_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        if !text.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+        }
+        self.toast("Copied to clipboard", false, cx);
+    }
+
+    pub fn open_selected_file(&mut self, cx: &mut Context<Self>) {
+        let Some(idx) = self.sel_change else { return };
+        let Some(row) = self.change_rows.get(idx) else { return };
+        let Some(path) = row.path() else { return };
+        let full = std::path::Path::new(self.repo.as_deref().unwrap_or("")).join(path);
+        if !full.is_file() {
+            self.toast("File does not exist on disk", true, cx);
+            return;
+        }
+        let _ = std::process::Command::new("cmd")
+            .args(["/c", "start", "", &full.to_string_lossy()])
+            .spawn();
+    }
+
+    pub fn reveal(&mut self, path: &str, cx: &mut Context<Self>) {
+        let full = if std::path::Path::new(path).is_absolute() {
+            std::path::PathBuf::from(path)
+        } else {
+            std::path::Path::new(self.repo.as_deref().unwrap_or("")).join(path)
+        };
+        let mut cmd = std::process::Command::new("explorer.exe");
+        if full.is_file() {
+            cmd.arg(format!("/select,\"{}\"", full.to_string_lossy()));
+        } else {
+            if let Some(parent) = full.parent() {
+                cmd.arg(parent);
+            }
+        }
+        let _ = cmd.spawn();
+        let _ = cx;
+    }
+
+    pub fn resolve_selected(&mut self, cx: &mut Context<Self>) {
+        let Some(idx) = self.sel_change else { return };
+        let Some(row) = self.change_rows.get(idx).cloned() else { return };
+        if !row.conflicted() {
+            return;
+        }
+        let path = row.path().unwrap_or("").to_string();
+        self.open_resolver(path, cx);
+    }
+
+    // ------------------------------------------------------------ modal actions
+
+    pub fn submit_modal(&mut self, cx: &mut Context<Self>) {
+        let Some(mut modal) = self.modal.take() else { return };
+        if self.modal_prompt_is_branch {
+            self.modal_prompt_is_branch = false;
+            let Some(edit) = modal.prompt.as_ref() else { return };
+            let name = edit.text.trim().to_string();
+            if name.is_empty() {
+                self.focus = Focus::None;
+                cx.notify();
+                return;
+            }
+            if name.contains(' ') {
+                self.focus = Focus::None;
+                self.show_error("Invalid name", "Branch names cannot contain spaces.", None, cx);
+                return;
+            }
+            self.focus = Focus::None;
+            self.run_git_action(
+                format!("checkout -b {}", git::quote(&name)),
+                Some(format!("Created branch {name}")),
+                cx,
+            );
+            return;
+        }
+        if modal.prompt.is_some() {
+            self.focus = Focus::None;
+        }
+        match modal.pending {
+            Some(Pending::InitRepo(path)) => {
+                self.init_repo(&path, cx);
+            }
+            Some(Pending::Discard(item)) => {
+                self.do_discard(item, cx);
+            }
+            Some(Pending::KeepDeleted(path)) => {
+                let git = self.ensure_git();
+                let p = path.clone();
+                cx.spawn(async move |this, cx| {
+                    let r = cx.background_executor().spawn(async move { git.remove_path(&p) }).await;
+                    let _ = this.update(cx, |this, cx| {
+                        if !r.ok() {
+                            this.show_error("Could not delete", "git rm failed.", Some(r.text()), cx);
+                        } else {
+                            this.toast(format!("Conflict resolved: {path}"), false, cx);
+                        }
+                        this.refresh_all(false, cx);
+                    });
+                })
+                .detach();
+            }
+            Some(Pending::RestoreOriginal) => {
+                let _ = cx;
+            }
+            Some(Pending::CloseResolver) => {
+                self.close_resolver(true, cx);
+            }
+            Some(Pending::Quit) => {
+                self.quit = true;
+                cx.quit();
+            }
+            Some(Pending::None) | None => {}
+        }
+        cx.notify();
+    }
+
+    pub fn cancel_modal(&mut self, cx: &mut Context<Self>) {
+        self.modal = None;
+        self.modal_prompt_is_branch = false;
+        if self.focus == Focus::Prompt {
+            self.focus = Focus::None;
+        }
+        cx.notify();
+    }
+
+    // ------------------------------------------------------------ keys
+
+    pub fn handle_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let ks = &event.keystroke;
+        let ctrl = ks.modifiers.control;
+        let key = ks.key.as_str();
+
+        if key == "escape" {
+            if self.menu.take().is_some() {
+                cx.notify();
+                return true;
+            }
+            if self.modal.is_some() {
+                self.cancel_modal(cx);
+                return true;
+            }
+        }
+
+        if let Some(modal) = self.modal.as_mut() {
+            if let Some(prompt) = modal.prompt.as_mut() {
+                if key == "enter" {
+                    self.submit_modal(cx);
+                    return true;
+                }
+                Self::edit_key(prompt, ks, cx);
+                cx.notify();
+                return true;
+            }
+            if key == "enter" {
+                self.submit_modal(cx);
+                return true;
+            }
+            if key == "escape" {
+                self.cancel_modal(cx);
+                return true;
+            }
+            return true;
+        }
+
+        if ctrl {
+            match key {
+                "o" => {
+                    self.open_repo_dialog(cx);
+                    return true;
+                }
+                "1" => {
+                    self.tab = 0;
+                    self.focus = Focus::None;
+                    cx.notify();
+                    return true;
+                }
+                "2" => {
+                    self.tab = 1;
+                    self.focus = Focus::None;
+                    if self.sel_commit.is_none() && !self.commits.is_empty() {
+                        self.sel_commit = Some(0);
+                        self.show_commit_diff(0, false, false, cx);
+                    }
+                    cx.notify();
+                    return true;
+                }
+                "3" => {
+                    self.tab = 2;
+                    cx.notify();
+                    return true;
+                }
+                "l" => {
+                    self.tab = 2;
+                    self.focus = Focus::Console;
+                    cx.notify();
+                    return true;
+                }
+                "enter" => {
+                    self.commit(cx);
+                    return true;
+                }
+                "f" if self.focus == Focus::None => return false,
+                _ => {}
+            }
+        }
+        match key {
+            "f1" => {
+                self.open_help(cx);
+                return true;
+            }
+            "f5" => {
+                self.refresh_all(true, cx);
+                return true;
+            }
+            _ => {}
+        }
+
+        match self.focus {
+            Focus::Commit => {
+                if key == "enter" && ctrl {
+                    self.commit(cx);
+                    return true;
+                }
+                if key == "enter" && !event.keystroke.modifiers.shift {
+                    // Ctrl+Enter commits; a plain Enter inserts a newline.
+                    self.commit_edit.insert("\n");
+                } else {
+                    Self::edit_key(&mut self.commit_edit, ks, cx);
+                }
+                cx.notify();
+                true
+            }
+            Focus::Console => {
+                if key == "enter" && !event.keystroke.modifiers.shift {
+                    let text = self.console.input.text.clone();
+                    self.console.input.clear();
+                    if self.console.running {
+                        self.console.send_stdin(&text);
+                    } else {
+                        let ok = None;
+                        self.start_console(text, ok, cx);
+                    }
+                    self.console.scroll = f32::MAX;
+                    cx.notify();
+                    return true;
+                }
+                if key == "tab" {
+                    if !self.console.suggestions.is_empty() {
+                        let pick = self.console.suggestions[self.console.suggestion.unwrap_or(0)].clone();
+                        self.console.input.set_text(pick);
+                        self.console.suggestions.clear();
+                    } else {
+                        self.update_suggestions();
+                    }
+                    cx.notify();
+                    return true;
+                }
+                if key == "up" {
+                    if !self.console.suggestions.is_empty() {
+                        let last = self.console.suggestions.len() - 1;
+                        let cur = self.console.suggestion.unwrap_or(0);
+                        self.console.suggestion = Some(if cur == 0 { last } else { cur - 1 });
+                    } else {
+                        self.console.history_prev();
+                    }
+                    cx.notify();
+                    return true;
+                }
+                if key == "down" {
+                    if !self.console.suggestions.is_empty() {
+                        let cur = self.console.suggestion.unwrap_or(0);
+                        self.console.suggestion = Some((cur + 1) % self.console.suggestions.len());
+                    } else {
+                        self.console.history_next();
+                    }
+                    cx.notify();
+                    return true;
+                }
+                if ctrl && key == "c" {
+                    self.stop_console(cx);
+                    return true;
+                }
+                Self::edit_key(&mut self.console.input, ks, cx);
+                self.update_suggestions();
+                cx.notify();
+                true
+            }
+            Focus::None => {
+                if self.menu.is_some() || self.modal.is_some() {
+                    return false;
+                }
+                match key {
+                    "down" => {
+                        if self.tab == 1 {
+                            self.move_history(1, cx);
+                        } else if self.tab == 0 {
+                            self.move_changes(1, cx);
+                        }
+                        true
+                    }
+                    "up" => {
+                        if self.tab == 1 {
+                            self.move_history(-1, cx);
+                        } else if self.tab == 0 {
+                            self.move_changes(-1, cx);
+                        }
+                        true
+                    }
+                    "enter" => {
+                        if self.tab == 0 {
+                            self.open_selected_file(cx);
+                        } else if self.tab == 1 {
+                            if let Some(c) = self.sel_commit.and_then(|i| self.commits.get(i)).cloned() {
+                                self.copy_text(&c.hash, cx);
+                            }
+                        }
+                        true
+                    }
+                    _ => false,
+                }
+            }
+            Focus::Prompt => false,
+        }
+    }
+
+    pub fn move_changes(&mut self, dir: i32, cx: &mut Context<Self>) {
+        let n = self.change_rows.len();
+        if n == 0 {
+            return;
+        }
+        let mut i = self.sel_change.map(|x| x as i32 + dir).unwrap_or(0);
+        while i >= 0 && (i as usize) < n {
+            if !self.change_rows[i as usize].is_header() {
+                self.sel_change = Some(i as usize);
+                let mut y = 0.0f32;
+                for r in self.change_rows.iter().take(i as usize) {
+                    y += if r.is_header() { 28.0 } else { 30.0 };
+                }
+                let h = if self.change_rows[i as usize].is_header() { 28.0 } else { 30.0 };
+                let vh = self.changes.view_h.get().max(100.0);
+                if y < self.changes.scroll {
+                    self.changes.scroll = y;
+                }
+                if y + h > self.changes.scroll + vh {
+                    self.changes.scroll = y + h - vh;
+                }
+                self.show_selected_diff(false, false, cx);
+                cx.notify();
+                return;
+            }
+            i += dir;
+        }
+    }
+
+    pub fn move_history(&mut self, dir: i32, cx: &mut Context<Self>) {
+        let n = self.commits.len();
+        if n == 0 {
+            return;
+        }
+        let i = (self.sel_commit.map(|x| x as i32).unwrap_or(-1) + dir).clamp(0, n as i32 - 1) as usize;
+        self.sel_commit = Some(i);
+        let vh = self.history.view_h.get().max(100.0);
+        let top = i as f32 * 32.0;
+        if top < self.history.scroll {
+            self.history.scroll = top;
+        }
+        if top + 32.0 > self.history.scroll + vh {
+            self.history.scroll = top + 32.0 - vh;
+        }
+        self.show_commit_diff(i, false, false, cx);
+        cx.notify();
+    }
+
+    pub fn update_suggestions(&mut self) {
+        if self.console.running || self.focus != Focus::Console {
+            self.console.suggestions.clear();
+            return;
+        }
+        self.console.suggestions = crate::suggest::matches(&self.console.input.text, 8);
+        self.console.suggestion = if self.console.suggestions.is_empty() { None } else { Some(0) };
+    }
+
+    pub fn edit_key(edit: &mut TextEdit, ks: &Keystroke, cx: &mut App) {
+        TextEdit::edit_key_pub(edit, ks, cx);
+    }
+
+    pub fn open_repo_dialog(&mut self, cx: &mut Context<Self>) {
+        let start = self
+            .repo
+            .clone()
+            .or_else(|| std::env::var("USERPROFILE").ok())
+            .unwrap_or_default();
+        let picked = rfd::FileDialog::new().set_title("Open a Git repository").set_directory(start).pick_folder();
+        if let Some(path) = picked {
+            self.open_repo(&path.to_string_lossy(), cx, true);
+        }
+    }
+
+    pub fn close_requested(&mut self, cx: &mut Context<Self>) {
+        settings::save_settings(
+            self.repo.as_deref(),
+            f32::from(self.window_size.width),
+            f32::from(self.window_size.height),
+            self.maximized,
+            self.split.max(0.0) as i32,
+            &self.help_lang,
+        );
+        let _ = cx;
+    }
+}
+
+impl EchoApp {
+    pub fn changes_menu(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
+        let Some(idx) = self.sel_change else { return };
+        let Some(row) = self.change_rows.get(idx).cloned() else { return };
+        let ChangeRow::Item { path, staged, untracked, conflicted, .. } = row else { return };
+        let mut menu = Menu::new(x, y);
+        if conflicted {
+            menu = menu.item("Resolve conflict\u{2026}", MenuAction::Resolve);
+        } else if staged {
+            menu = menu.item("Unstage", MenuAction::Unstage);
+        } else {
+            menu = menu
+                .item("Stage", MenuAction::Stage)
+                .separator()
+                .item(if untracked { "Delete file\u{2026}" } else { "Discard changes\u{2026}" }, MenuAction::Discard);
+        }
+        menu = menu
+            .separator()
+            .item("Open file", MenuAction::OpenFile)
+            .item("Reveal in Explorer", MenuAction::RevealPath(path.clone()))
+            .item("Copy path", MenuAction::CopyPath(path));
+        menu.width = 230.0;
+        self.menu = Some(menu);
+        cx.notify();
+    }
+
+    pub fn history_menu(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
+        let Some(idx) = self.sel_commit else { return };
+        let Some(c) = self.commits.get(idx).cloned() else { return };
+        let menu = Menu::new(x, y)
+            .item("Copy hash", MenuAction::CopyHash(c.hash.clone()))
+            .item("Copy subject", MenuAction::CopySubject(c.subject.clone()))
+            .separator()
+            .item(
+                "Show details in console",
+                MenuAction::ShowInConsole(format!("git show --stat {}", c.hash)),
+            );
+        self.menu = Some(menu);
+        cx.notify();
+    }
+
+    pub fn open_help(&mut self, cx: &mut Context<Self>) {
+        let lang = self.help_lang.clone();
+        let title = format!(
+            "{} - {}",
+            if lang == "ru" { "Справка по Git" } else { "Git guide" },
+            settings::NAME
+        );
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(px(1280.0), px(820.0)),
+                cx,
+            ))),
+            window_min_size: Some(size(px(1000.0), px(620.0))),
+            titlebar: Some(TitlebarOptions {
+                title: Some(title.into()),
+                appears_transparent: false,
+                traffic_light_position: None,
+            }),
+            ..Default::default()
+        };
+        let main = cx.weak_entity();
+        let _ = cx.open_window(options, move |window, cx| {
+            let view = cx.new(|cx| crate::help::HelpView::new(lang.clone(), Some(main.clone()), window, cx));
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        });
+    }
+
+    pub fn open_resolver(&mut self, path: String, cx: &mut Context<Self>) {
+        let Some(repo) = self.repo.clone() else { return };
+        let weak = cx.weak_entity();
+        let git = GitClient::new(repo.clone());
+        self.resolvers += 1;
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(px(1060.0), px(772.0)),
+                cx,
+            ))),
+            window_min_size: Some(size(px(760.0), px(520.0))),
+            titlebar: Some(TitlebarOptions {
+                title: Some(format!("Resolve conflict - {path}").into()),
+                appears_transparent: false,
+                traffic_light_position: None,
+            }),
+            ..Default::default()
+        };
+        let p = path.clone();
+        let _ = cx.open_window(options, move |window, cx| {
+            let view = cx.new(|cx| crate::resolve::ResolverView::new(git.clone(), repo.clone(), p.clone(), weak.clone(), window, cx));
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        });
+    }
+
+    pub fn close_resolver(&mut self, _saved: bool, cx: &mut Context<Self>) {
+        self.resolvers = self.resolvers.saturating_sub(1);
+        self.refresh_all(false, cx);
+    }
+}
+
+pub fn badge_color(c: char) -> u32 {
+    match c {
+        'A' => GREEN,
+        'M' => YELLOW,
+        'D' => RED,
+        'R' | 'C' => PURPLE,
+        'U' => RED,
+        '?' => ACCENT,
+        _ => MUTED,
+    }
+}

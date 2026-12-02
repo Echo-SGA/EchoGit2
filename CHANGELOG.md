@@ -1,0 +1,76 @@
+# Changelog
+
+All notable changes to EchoGit2 are documented here. Versions follow
+[Semantic Versioning](https://semver.org/).
+
+## [1.2.0] - 2026-12-02
+
+EchoGit2 is now a native Rust application built directly on GPUI, the same UI
+layer Zed uses. This release keeps the 1.1.0 feature set and the same dark
+three-pane layout, but removes the .NET Framework dependency and ships as one
+self-contained executable.
+
+### Added
+
+- Native Rust/GPUI implementation of every window: main window, bilingual
+  help, interactive console, conflict resolver, menus, dialogs and tooltips.
+- Single-file `EchoGit2.exe` that runs on a clean Windows 10/11 install with
+  only [Git for Windows](https://git-scm.com/download/win) present.
+- Multi-resolution application icon (16-256 px) and pre-scaled in-app logo, so
+  the title bar, taskbar and About/help header stay crisp on every DPI.
+- In-app guide rebuilt in GPUI with the original 18 chapters and 16 hand-drawn
+  diagrams, in English and Russian, laid out coordinate-for-coordinate like the
+  WinForms version.
+
+### Fixed
+
+- The changed-files list no longer leaves a blank gap above the commit box; the
+  list, history and diff panes now fill their real available height.
+- Long paths in the changed-files list, history rows and recent-repository list
+  no longer slide underneath the scrollbar; they ellipsize before the track.
+- Hover highlighting in lists, tabs, buttons, menu items and the help chapter
+  list now repaints immediately on mouse move instead of only after scrolling.
+- Help chapter rows are inset correctly and no longer overflow the panel.
+- The window title now always matches the compiled version.
+
+### Changed
+
+- Replaced the C#/WinForms codebase with Rust; the C# sources remain available
+  in the repository history.
+- Release binaries no longer require .NET Framework 4.8.
+
+## [1.1.0] - 2026-12-01
+
+### Added
+
+- Three-pane bilingual help window (English/Russian) with 18 chapters covering
+  everyday Git use, safety rules, a command index and 16 explanatory diagrams.
+- Language switch that preserves the current chapter and window geometry.
+- Chapter navigation, previous/next buttons and a chapter counter.
+
+### Fixed
+
+- Help header language-switch spacing and alignment matched the original layout.
+- Diagram sub-labels wrap the same way as the original GDI+ drawings.
+
+## [1.0.0] - 2026-11-29
+
+### Added
+
+- Initial dark-themed WinForms Git client with staged/unstaged change groups,
+  coloured status badges and diffs.
+- Stage, unstage, stage all, discard and delete-untracked actions with
+  confirmation.
+- Commit message box with `Ctrl+Enter`, amend, branch switching and branch
+  creation.
+- History list with commit details and diffs.
+- Real interactive console with streaming stdout/stderr, ANSI colours, stdin
+  forwarding, command history and quick commands.
+- Fetch/pull/push progress in the console, automatic upstream setup on first
+  push, and ahead/behind counts.
+- Welcome screen with recent repositories and drag-and-drop.
+- Window size, splitter position and last repository persistence.
+
+[1.2.0]: https://github.com/Echo-SGA/EchoGit2/compare/v1.1.0...v1.2.0
+[1.1.0]: https://github.com/Echo-SGA/EchoGit2/compare/v1.0.0...v1.1.0
+[1.0.0]: https://github.com/Echo-SGA/EchoGit2/releases/tag/v1.0.0

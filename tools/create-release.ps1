@@ -1,143 +1,145 @@
-# Reuse an existing draft release instead of making a new one:
-#   powershell -File create-release.ps1 -ReleaseId 462455632
-param([int64]$ReleaseId = 0)
+# Creates (or reuses) the GitHub release for the version in Cargo.toml,
+# uploads dist\EchoGit2.exe, and publishes the release.
+#
+# Prerequisites:
+#   - run build.ps1 so dist\EchoGit2.exe exists and matches the version
+#   - a github.com entry in %USERPROFILE%\.git-credentials
+#
+# Usage:
+#   powershell -File tools\create-release.ps1
+#   powershell -File tools\create-release.ps1 -KeepDraft
+#   powershell -File tools\create-release.ps1 -ReleaseId 123456789
+
+param(
+    [int64]$ReleaseId = 0,
+    [switch]$KeepDraft
+)
 
 $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
+Push-Location $root
+try {
+    # --- version and artifact -------------------------------------------------
+    $cargo = Get-Content (Join-Path $root "Cargo.toml") -Encoding UTF8
+    $m = [regex]::Match(($cargo -join "`n"), '(?m)^version\s*=\s*"([^"]+)"')
+    if (-not $m.Success) { throw "Could not read version from Cargo.toml" }
+    $version = $m.Groups[1].Value
+    $tag = "v$version"
 
-# --- read the stored git credential for github.com (never printed) ---
-$line = (Get-Content (Join-Path $env:USERPROFILE ".git-credentials") |
-    Where-Object { $_ -match "github\.com" } | Select-Object -First 1)
-if (-not $line) { throw "No github.com entry found in .git-credentials" }
-$m = [regex]::Match($line, '^https://([^:]*):([^@]*)@github\.com')
-if (-not $m.Success) { throw "Could not parse the github.com credential line" }
-$user = [Uri]::UnescapeDataString($m.Groups[1].Value)
-$token = [Uri]::UnescapeDataString($m.Groups[2].Value)
-Write-Output ("credential user: " + $user)
+    $exe = Join-Path $root "dist\EchoGit2.exe"
+    if (-not (Test-Path $exe)) { throw "Missing $exe - run build.ps1 first" }
+    $vi = (Get-Item $exe).VersionInfo
+    $sizeKb = [math]::Round((Get-Item $exe).Length / 1KB, 0)
+    Write-Output ("asset: dist\EchoGit2.exe  $sizeKb KB  version " + $vi.FileVersion)
+    if ($vi.FileVersion -ne $version) {
+        throw "dist\EchoGit2.exe is version $($vi.FileVersion), expected $version - rebuild first"
+    }
 
-$auth  = "Basic " + [Convert]::ToBase64String(
-    [Text.Encoding]::UTF8.GetBytes($user + ":" + $token))
-$headers = @{
-    Authorization = $auth
-    Accept        = "application/vnd.github+json"
-    "X-ApiVersion" = "2022-11-28"
-    "User-Agent"   = "echogit2-release"
-}
-$repo = "Echo-SGA/EchoGit2"
-$exe  = Join-Path $root "dist\EchoGit2.exe"
-if (-not (Test-Path $exe)) { throw "Missing $exe - run build.ps1 first" }
+    # --- release notes from CHANGELOG.md -------------------------------------
+    $changelog = Get-Content (Join-Path $root "CHANGELOG.md") -Raw -Encoding UTF8
+    $sectionPattern = '(?ms)^## \[' + [regex]::Escape($version) + '\][^\r\n]*\r?\n(.*?)(?=^## \[|\z)'
+    $section = [regex]::Match($changelog, $sectionPattern)
+    if (-not $section.Success) { throw "No [$version] section found in CHANGELOG.md" }
+    $whatsNew = $section.Groups[1].Value.Trim()
 
-$vi = (Get-Item $exe).VersionInfo
-$sizeKb = [math]::Round((Get-Item $exe).Length / 1KB, 0)
-Write-Output ("asset: dist\EchoGit2.exe  $sizeKb KB  version " + $vi.FileVersion)
+    $notes = @"
+**EchoGit2 $version** - a fast, friendly, dark-themed Git client for Windows.
 
-$notes = @"
-**EchoGit2 1.0.0** - a fast, friendly, dark-themed Git client for Windows with a real interactive Git console.
-
-Download ``EchoGit2.exe`` and run it. No installer, no runtime to download, no Electron, no browser engine. It uses the .NET Framework 4.8 that ships with Windows 10 and 11, and drives the ``git`` you already have installed.
+Download ``EchoGit2.exe`` and run it. No installer, no runtime to download, no Electron and no browser engine. It only needs Git for Windows.
 
 ## Requirements
-- Windows 10 or Windows 11 (x64 or ARM64)
-- [Git for Windows](https://git-scm.com/download/win) available in ``PATH`` (or at the standard install location)
+- Windows 10 or Windows 11 (x64)
+- Git for Windows (https://git-scm.com/download/win)
 
-## What's in 1.0.0
-
-### Working tree
-- Staged and unstaged changes in two groups with colored status badges (``M``, ``A``, ``D``, ``R``, ``U``, ``?``)
-- Colored diff view for staged, unstaged and untracked files
-- Stage, unstage, stage all, discard changes, delete untracked files (with confirmation)
-- Rename detection and conflict markers
-- Right-click actions: open file, reveal in Explorer, copy path
-
-### Commits and branches
-- Commit message box with **Ctrl+Enter** to commit
-- Amend the last commit
-- Branch dropdown, switch branches in one click, create a new branch from HEAD
-- History list with hash, subject, author and relative time; full commit detail and diff below
-
-### Interactive console
-- A real shell: every command goes through ``cmd.exe`` in the repository directory, so pipes, flags and scripts all work
-- Live streaming of stdout **and** stderr with UTF-8 output
-- Handles ``\r`` progress updates (fetch/push/clone), ANSI SGR colors and backspace
-- **stdin is forwarded** while a command runs - interactive commands such as ``git add -p``, ``git rebase -i`` or ``git commit`` prompts work
-- **Stop** button (or Ctrl+C) kills the whole process tree
-- Follows the output while you stay at the bottom; if you scroll up during a long command, the view stays where you put it
-- Command history with Up/Down, ``clear``/``cls``, and ``cd`` inside the console
-- Quick chips: ``status``, ``log``, ``fetch``, ``pull``, ``push``
-- The file list refreshes automatically when a console command finishes
-
-### Remote operations
-- Fetch, Pull and Push stream their progress into the console
-- Push automatically sets the upstream (``-u origin <branch>``) the first time
-- Ahead/behind counts and upstream name in the status bar
-
-### App
-- Dark title bar on Windows 10/11, version shown in the title
-- Welcome screen with recent repositories (double-click to open), Open button, drag-and-drop
-- Custom thin dark scrollbars in the diff, history detail, commit diff and console views - no light system scrollbars anywhere
-- Window size, splitter position and last repository remembered in ``%APPDATA%\EchoGit2``
-
-## Keyboard shortcuts
-
-| Shortcut | Action |
-| --- | --- |
-| ``Ctrl+O`` | Open a repository |
-| ``F5`` | Refresh status, history and branches |
-| ``Ctrl+Enter`` | Commit |
-| ``Ctrl+1`` / ``Ctrl+2`` / ``Ctrl+3`` | Diff / History / Console tab |
-| ``Ctrl+L`` | Jump to the console input |
-| ``Enter`` | Run a console command, or send a line to the running command |
-| ``Up`` / ``Down`` | Console command history |
-| ``Ctrl+C`` | Stop the running console command |
-| ``Esc`` | Close a dialog |
+## What's new
+$whatsNew
 "@
 
-# --- create the release (draft first so the asset upload is atomic) ---
-$body = @{
-    tag_name         = "v1.0.0"
-    target_commitish = "main"
-    name             = "EchoGit2 1.0.0"
-    body             = $notes
-    draft            = $true
-    prerelease       = $false
-} | ConvertTo-Json -Depth 6
+    # --- read the stored git credential for github.com (never printed) -------
+    $line = (Get-Content (Join-Path $env:USERPROFILE ".git-credentials") |
+        Where-Object { $_ -match "github\.com" } | Select-Object -First 1)
+    if (-not $line) { throw "No github.com entry found in .git-credentials" }
+    $cred = [regex]::Match($line, '^https://([^:]*):([^@]*)@github\.com')
+    if (-not $cred.Success) { throw "Could not parse the github.com credential line" }
+    $user = [Uri]::UnescapeDataString($cred.Groups[1].Value)
+    $token = [Uri]::UnescapeDataString($cred.Groups[2].Value)
 
-if ($ReleaseId -gt 0)
-{
-    $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/$ReleaseId" -Headers $headers
-    Write-Output ("reusing release id=" + $rel.id + " tag=" + $rel.tag_name + " draft=" + $rel.draft)
-}
-else
-{
-    $rel = Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/$repo/releases" `
-        -Headers $headers -ContentType "application/json" -Body $body
-    Write-Output ("created release id=" + $rel.id + " tag=" + $rel.tag_name + " draft=" + $rel.draft)
-}
-
-# --- attach the executable (assets upload through the dedicated upload host) ---
-$uploadBase = $rel.upload_url.Split('{')[0]
-if (-not $uploadBase) { $uploadBase = "https://uploads.github.com/repos/$repo/releases/$($rel.id)/assets" }
-$uploadUri = "$uploadBase`?name=EchoGit2.exe"
-foreach ($a in @($rel.assets))
-{
-    if ($a.name -eq "EchoGit2.exe") {
-        Invoke-RestMethod -Method Delete -Uri $a.url -Headers $headers | Out-Null
-        Write-Output ("removed old asset id=" + $a.id)
+    $auth = "Basic " + [Convert]::ToBase64String(
+        [Text.Encoding]::UTF8.GetBytes($user + ":" + $token))
+    $headers = @{
+        Authorization  = $auth
+        Accept         = "application/vnd.github+json"
+        "X-ApiVersion" = "2022-11-28"
+        "User-Agent"   = "echogit2-release"
     }
+    $repo = "Echo-SGA/EchoGit2"
+
+    # --- create a draft, or reuse an existing release for this tag ----------
+    $rel = $null
+    if ($ReleaseId -gt 0) {
+        $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/$ReleaseId" -Headers $headers
+        Write-Output ("reusing release id=" + $rel.id + " tag=" + $rel.tag_name + " draft=" + $rel.draft)
+    }
+    else {
+        try {
+            $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/tags/$tag" -Headers $headers
+            Write-Output ("found existing release id=" + $rel.id + " tag=" + $rel.tag_name + " draft=" + $rel.draft)
+        }
+        catch {
+            $body = @{
+                tag_name         = $tag
+                target_commitish = "main"
+                name             = "EchoGit2 $version"
+                body             = $notes
+                draft            = $true
+                prerelease       = $false
+            } | ConvertTo-Json -Depth 6
+            $bodyBytes = [Text.Encoding]::UTF8.GetBytes($body)
+            $rel = Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/$repo/releases" `
+                -Headers $headers -ContentType "application/json; charset=utf-8" -Body $bodyBytes
+            Write-Output ("created release id=" + $rel.id + " tag=" + $rel.tag_name + " draft=" + $rel.draft)
+        }
+    }
+
+    # Keep the notes in sync when reusing a release.
+    $patchBody = @{ name = "EchoGit2 $version"; body = $notes } | ConvertTo-Json -Depth 6
+    $patchBytes = [Text.Encoding]::UTF8.GetBytes($patchBody)
+    $rel = Invoke-RestMethod -Method Patch -Uri "https://api.github.com/repos/$repo/releases/$($rel.id)" `
+        -Headers $headers -ContentType "application/json; charset=utf-8" -Body $patchBytes
+
+    # --- attach the executable ----------------------------------------------
+    $uploadBase = $rel.upload_url.Split('{')[0]
+    if (-not $uploadBase) {
+        $uploadBase = "https://uploads.github.com/repos/$repo/releases/$($rel.id)/assets"
+    }
+    $uploadUri = "$uploadBase`?name=EchoGit2.exe"
+    foreach ($a in @($rel.assets)) {
+        if ($a.name -eq "EchoGit2.exe") {
+            Invoke-RestMethod -Method Delete -Uri $a.url -Headers $headers | Out-Null
+            Write-Output ("removed old asset id=" + $a.id)
+        }
+    }
+    $bytes = [IO.File]::ReadAllBytes($exe)
+    $asset = Invoke-RestMethod -Method Post -Uri $uploadUri -Headers $headers `
+        -ContentType "application/octet-stream" -Body $bytes
+    Write-Output ("asset " + $asset.name + " size=" + $asset.size + " state=" + $asset.state)
+
+    if ($KeepDraft) {
+        Write-Output ("draft kept: " + $rel.html_url)
+        return
+    }
+
+    # --- publish -------------------------------------------------------------
+    Invoke-RestMethod -Method Patch -Uri "https://api.github.com/repos/$repo/releases/$($rel.id)" `
+        -Headers $headers -ContentType "application/json" `
+        -Body ([Text.Encoding]::UTF8.GetBytes((@{ draft = $false } | ConvertTo-Json))) | Out-Null
+
+    $check = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/latest" -Headers $headers
+    Write-Output ("published tag=" + $check.tag_name + " name=" + $check.name +
+        " assets=" + $check.assets.Count + " url=" + $check.html_url)
+    Write-Output ("download=" + $check.assets[0].browser_download_url)
 }
-$bytes = [IO.File]::ReadAllBytes($exe)
-$asset = Invoke-RestMethod -Method Post -Uri $uploadUri -Headers $headers `
-    -ContentType "application/octet-stream" -Body $bytes
-Write-Output ("asset " + $asset.name + " size=" + $asset.size + " state=" + $asset.state)
-Write-Output ("browser_download_url=" + $asset.browser_download_url)
-
-# --- publish ---
-Invoke-RestMethod -Method Patch -Uri "https://api.github.com/repos/$repo/releases/$($rel.id)" `
-    -Headers $headers -ContentType "application/json" `
-    -Body (@{ draft = $false } | ConvertTo-Json) | Out-Null
-
-$check = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/latest" -Headers $headers
-Write-Output ("published tag=" + $check.tag_name + " name=" + $check.name + `
-    " assets=" + $check.assets.Count + " url=" + $check.html_url)
-Write-Output ("tag_line=" + $check.assets[0].browser_download_url)
+finally {
+    Pop-Location
+}

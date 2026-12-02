@@ -1,0 +1,619 @@
+//! Core test harness: all non-UI functionality (git layer, diff parsing,
+//! conflict parsing, console/ANSI handling, suggestions, settings helpers and
+//! the generated guide data).
+//!
+//! Run with `cargo test` or `.\run-tests.ps1`.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::conflict::{self, ConflictDoc, EncodingKind, LineKind};
+use crate::console::Console;
+use crate::diff::{self, DiffKind};
+use crate::git::{self, ChangeItem, GitClient, RepoStatus};
+use crate::help::{self, Style, Visual};
+use crate::settings;
+use crate::suggest;
+use crate::theme;
+
+// ---------------------------------------------------------------- change items
+
+#[test]
+fn change_item_flags_mirror_git_status_letters() {
+    let untracked = ChangeItem { path: "a.txt".into(), x: '?', y: '?', ..Default::default() };
+    assert!(untracked.untracked());
+    assert!(!untracked.staged());
+    // Untracked rows count as unstaged for the "x unstaged" counters.
+    assert!(untracked.unstaged());
+    assert_eq!(untracked.display_code(), '?');
+
+    let added = ChangeItem { path: "b.txt".into(), x: 'A', y: '.', ..Default::default() };
+    assert!(added.staged());
+    assert!(!added.unstaged());
+    assert_eq!(added.display_code(), 'A');
+
+    let modified = ChangeItem { path: "c.txt".into(), x: '.', y: 'M', ..Default::default() };
+    assert!(!modified.staged());
+    assert!(modified.unstaged());
+    assert_eq!(modified.display_code(), 'M');
+
+    let both = ChangeItem { path: "d.txt".into(), x: 'M', y: 'M', ..Default::default() };
+    assert!(both.staged() && both.unstaged());
+    assert_eq!(both.display_code(), 'M');
+
+    let conflicted = ChangeItem { path: "e.txt".into(), x: 'U', y: 'U', ..Default::default() };
+    assert!(conflicted.conflicted());
+    assert_eq!(conflicted.display_code(), 'U');
+}
+
+#[test]
+fn repo_status_counts_group_changes() {
+    let mut st = RepoStatus::default();
+    st.items = vec![
+        ChangeItem { x: 'A', y: '.', ..Default::default() },
+        ChangeItem { x: '.', y: 'M', ..Default::default() },
+        ChangeItem { x: '?', y: '?', ..Default::default() },
+        ChangeItem { x: 'U', y: 'U', ..Default::default() },
+    ];
+    assert_eq!(st.staged_count(), 2); // A plus the U conflict row
+    assert_eq!(st.unstaged_count(), 3); // M, the untracked row and the conflict row
+    assert_eq!(st.conflicted_count(), 1);
+}
+
+// ---------------------------------------------------------------- diff parsing
+
+#[test]
+fn diff_classification_matches_original_rules() {
+    assert_eq!(diff::classify("@@ -1,2 +1,2 @@"), DiffKind::Hunk);
+    assert_eq!(diff::classify("diff --git a/x b/x"), DiffKind::Commit);
+    assert_eq!(diff::classify("commit abc123"), DiffKind::Commit);
+    assert_eq!(diff::classify("+++ b/x"), DiffKind::Meta);
+    assert_eq!(diff::classify("--- a/x"), DiffKind::Meta);
+    assert_eq!(diff::classify("+new line"), DiffKind::Added);
+    assert_eq!(diff::classify("-old line"), DiffKind::Removed);
+    assert_eq!(diff::classify("index abb..def 100644"), DiffKind::Meta);
+    assert_eq!(diff::classify("Author: Someone"), DiffKind::Meta);
+    assert_eq!(diff::classify("new file mode 100644"), DiffKind::Meta);
+    assert_eq!(diff::classify("Binary files a/x and b/x differ"), DiffKind::Meta);
+    assert_eq!(diff::classify(" plain context"), DiffKind::Text);
+
+    assert_eq!(DiffKind::Added.color(), theme::GREEN);
+    assert_eq!(DiffKind::Removed.color(), theme::RED);
+    assert_eq!(DiffKind::Hunk.color(), theme::ACCENT);
+}
+
+#[test]
+fn parse_diff_normalizes_newlines_and_keeps_color_kinds() {
+    let text = "diff --git a/a b/a\r\nindex 1..2 100644\r\n--- a/a\r\n+++ b/a\r\n@@ -1 +1 @@\r\n-old\r\n+new\r\n";
+    let lines = diff::parse_diff(text);
+    assert_eq!(lines.len(), 8); // trailing empty line after the final newline
+    assert_eq!(lines[0].kind, DiffKind::Commit);
+    assert_eq!(lines[4].kind, DiffKind::Hunk);
+    assert_eq!(lines[5].text, "-old");
+    assert_eq!(lines[5].kind, DiffKind::Removed);
+    assert_eq!(lines[6].text, "+new");
+    assert_eq!(lines[6].kind, DiffKind::Added);
+}
+
+#[test]
+fn parse_diff_caps_at_six_thousand_lines() {
+    let mut text = String::new();
+    for i in 0..6100 {
+        text.push_str(&format!("+line {i}\n"));
+    }
+    let lines = diff::parse_diff(&text);
+    assert_eq!(lines.len(), diff::MAX_LINES);
+    let last = lines.last().unwrap();
+    assert_eq!(last.kind, DiffKind::Meta);
+    assert!(last.text.contains("diff truncated"));
+}
+
+// ---------------------------------------------------------------- suggestions
+
+#[test]
+fn suggestion_prefix_filtering() {
+    let hits = suggest::matches("git sta", 3);
+    assert_eq!(hits.len(), 3);
+    assert!(hits.iter().all(|s| s.to_lowercase().starts_with("git sta")));
+    assert_eq!(hits[0], "git status");
+
+    assert!(suggest::matches("", 10).is_empty());
+    assert!(suggest::matches("ls", 10).is_empty());
+    assert!(suggest::matches("git log | head", 10).is_empty());
+    assert!(suggest::matches("git log > out.txt", 10).is_empty());
+
+    let local = suggest::matches("cl", 10);
+    assert!(local.contains(&"clear".to_string()) || local.contains(&"cls".to_string()));
+
+    let all_git = suggest::matches("git", 10_000);
+    assert!(all_git.len() > 50);
+    assert!(all_git.iter().all(|s| s.starts_with("git")));
+}
+
+// ---------------------------------------------------------------- console / ANSI
+
+#[test]
+fn console_plain_text_and_newlines() {
+    let mut c = Console::default();
+    c.apply_chunk("hello", false);
+    assert_eq!(c.lines.len(), 1);
+    assert_eq!(c.lines[0].text(), "hello");
+    assert_eq!(c.lines[0].runs[0].1, theme::TEXT);
+
+    c.apply_chunk(" world\nsecond", false);
+    assert_eq!(c.lines.len(), 2);
+    assert_eq!(c.lines[0].text(), "hello world");
+    assert_eq!(c.lines[1].text(), "second");
+}
+
+#[test]
+fn console_ansi_colors_and_reset() {
+    let mut c = Console::default();
+    c.apply_chunk("plain \x1b[31mred\x1b[0m \x1b[32mgreen\x1b[0m", false);
+    assert_eq!(c.lines[0].text(), "plain red green");
+    let runs = &c.lines[0].runs;
+    assert!(runs.iter().any(|(t, col)| t == "red" && *col == theme::RED));
+    assert!(runs.iter().any(|(t, col)| t == "green" && *col == theme::GREEN));
+    assert!(runs.iter().any(|(t, col)| t == "plain " && *col == theme::TEXT));
+}
+
+#[test]
+fn console_carriage_return_overwrites_current_line() {
+    let mut c = Console::default();
+    c.apply_chunk("downloading 10%\rdownloading 100%", false);
+    assert_eq!(c.lines.len(), 1);
+    assert_eq!(c.lines[0].text(), "downloading 100%");
+
+    let mut c = Console::default();
+    c.apply_chunk("one\r\ntwo", false);
+    assert_eq!(c.lines.len(), 2);
+    assert_eq!(c.lines[0].text(), "one");
+    assert_eq!(c.lines[1].text(), "two");
+}
+
+#[test]
+fn console_backspace_and_stderr_base_color() {
+    let mut c = Console::default();
+    c.apply_chunk("abc\u{8}\u{8}", false);
+    assert_eq!(c.lines[0].text(), "a");
+
+    let mut err = Console::default();
+    err.apply_chunk("bad", true);
+    assert_eq!(err.lines[0].runs[0].1, theme::CONSOLE_STDERR);
+}
+
+#[test]
+fn console_history_dedupes_and_navigates() {
+    let mut c = Console::default();
+    c.add_history("git status");
+    c.add_history("git status");
+    c.add_history("git log");
+    assert_eq!(c.history.len(), 2);
+    c.input.set_text("draft");
+    c.history_prev();
+    assert_eq!(c.input.text, "git log");
+    c.history_prev();
+    assert_eq!(c.input.text, "git status");
+    c.history_next();
+    assert_eq!(c.input.text, "git log");
+    c.history_next();
+    assert_eq!(c.input.text, "draft");
+}
+
+// ---------------------------------------------------------------- conflicts
+
+#[test]
+fn conflict_document_parses_two_sided_region() {
+    let mut doc = ConflictDoc::default();
+    doc.lines = vec![
+        "before".into(),
+        "<<<<<<< HEAD".into(),
+        "ours".into(),
+        "=======".into(),
+        "theirs".into(),
+        ">>>>>>> feature".into(),
+        "after".into(),
+    ];
+    doc.parse();
+    assert_eq!(doc.regions.len(), 1);
+    let r = &doc.regions[0];
+    assert_eq!((r.start_line, r.sep_line, r.end_line), (1, 3, 5));
+    assert_eq!(r.current_label, "HEAD");
+    assert_eq!(r.incoming_label, "feature");
+    assert!(!r.malformed);
+    assert!(doc.has_conflict_markers());
+}
+
+#[test]
+fn conflict_document_parses_diff3_base_block() {
+    let mut doc = ConflictDoc::default();
+    doc.lines = vec![
+        "<<<<<<< ours".into(),
+        "a".into(),
+        "||||||| base".into(),
+        "b".into(),
+        "=======".into(),
+        "c".into(),
+        ">>>>>>> theirs".into(),
+    ];
+    doc.parse();
+    assert_eq!(doc.regions.len(), 1);
+    assert_eq!(doc.regions[0].base_line, Some(2));
+    assert!(!doc.regions[0].malformed);
+}
+
+#[test]
+fn conflict_document_flags_missing_separator() {
+    let mut doc = ConflictDoc::default();
+    doc.lines = vec!["<<<<<<< HEAD".into(), "ours".into(), ">>>>>>> other".into()];
+    doc.parse();
+    assert_eq!(doc.regions.len(), 1);
+    assert!(doc.regions[0].malformed);
+}
+
+#[test]
+fn conflict_paint_classifies_sides_and_truncates() {
+    let lines: Vec<String> = [
+        "ctx",
+        "<<<<<<< HEAD",
+        "ours",
+        "||||||| base",
+        "base",
+        "=======",
+        "theirs",
+        ">>>>>>> other",
+        "tail",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let kinds = conflict::classify_for_paint(&lines);
+    assert_eq!(kinds[0], LineKind::Plain);
+    assert_eq!(kinds[1], LineKind::OpenMarker);
+    assert_eq!(kinds[2], LineKind::Current);
+    assert_eq!(kinds[3], LineKind::BaseMarker);
+    assert_eq!(kinds[4], LineKind::Base);
+    assert_eq!(kinds[5], LineKind::SepMarker);
+    assert_eq!(kinds[6], LineKind::Incoming);
+    assert_eq!(kinds[7], LineKind::CloseMarker);
+    assert_eq!(kinds[8], LineKind::Plain);
+
+    let painted = conflict::paint_lines(&lines, 4);
+    assert_eq!(painted.len(), 5);
+    assert_eq!(painted[4].kind, LineKind::Info);
+    assert!(painted[4].text.contains("truncated"));
+}
+
+#[test]
+fn conflict_cp1251_roundtrip_and_binary_detection() {
+    let text = "Привет, мир!";
+    let bytes = conflict::encode_cp1251(text);
+    assert_eq!(conflict::decode_cp1251(&bytes), text);
+    assert!(bytes.len() < text.len()); // one byte per Cyrillic character
+
+    assert!(conflict::looks_binary("abc\0def"));
+    assert!(!conflict::looks_binary("plain text\nwith lines"));
+    assert!(!conflict::looks_binary(""));
+}
+
+#[test]
+fn conflict_doc_defaults_are_text_and_utf8() {
+    let doc = ConflictDoc::default();
+    assert_eq!(doc.encoding_kind(), EncodingKind::Utf8);
+    assert!(doc.regions.is_empty());
+    assert!(!doc.binary);
+}
+
+// ---------------------------------------------------------------- settings
+
+#[test]
+fn settings_file_name_handles_windows_and_posix_paths() {
+    assert_eq!(settings::file_name("C:\\work\\repo\\"), "repo");
+    assert_eq!(settings::file_name("C:/work/repo"), "repo");
+    assert_eq!(settings::file_name("/home/me/repo"), "repo");
+    assert_eq!(settings::file_name("repo"), "repo");
+    assert_eq!(settings::file_name("C:\\"), "");
+    assert_eq!(settings::file_name(""), "");
+}
+
+#[test]
+fn settings_defaults_are_empty() {
+    let s = settings::Settings::default();
+    assert_eq!(s.width, None);
+    assert_eq!(s.height, None);
+    assert!(!s.maximized);
+    assert_eq!(s.split, None);
+    assert!(s.help_lang.is_empty());
+    assert_eq!(s.last_repo, None);
+}
+
+// ---------------------------------------------------------------- help data
+
+#[test]
+fn help_guide_has_all_chapters_in_both_languages() {
+    let en = help::help_data::ENGLISH;
+    let ru = help::help_data::RUSSIAN;
+    assert_eq!(en.len(), 18);
+    assert_eq!(ru.len(), 18);
+
+    for (i, (a, b)) in en.iter().zip(ru.iter()).enumerate() {
+        // Chapter numbers are 0-based in the original guide data.
+        assert_eq!(a.number, i as i32);
+        assert_eq!(b.number, i as i32);
+        assert!(!a.title.is_empty());
+        assert!(!b.title.is_empty());
+        assert!(!a.caption.is_empty());
+        assert!(!b.caption.is_empty());
+        // Chapter 17 (command index) intentionally has no body text; every
+        // other chapter must have some, and both languages stay in sync.
+        if a.blocks.is_empty() {
+            assert_eq!(a.number, 17);
+        }
+        assert_eq!(a.blocks.len(), b.blocks.len(), "chapter {} block count", a.number);
+    }
+
+    let en_blocks: usize = en.iter().map(|c| c.blocks.len()).sum();
+    let ru_blocks: usize = ru.iter().map(|c| c.blocks.len()).sum();
+    assert_eq!(en_blocks, ru_blocks);
+    assert!(en_blocks > 100);
+}
+
+#[test]
+fn help_guide_covers_every_visual_and_style() {
+    let mut visuals = std::collections::HashSet::new();
+    let mut styles = std::collections::HashSet::new();
+    for chapter in help::help_data::ENGLISH {
+        visuals.insert(format!("{:?}", chapter.visual));
+        for block in chapter.blocks {
+            styles.insert(format!("{:?}", block.style));
+            if block.style != Style::Spacer {
+                assert!(!block.text.trim().is_empty(), "empty {:?} block", block.style);
+            }
+        }
+    }
+    for v in [
+        Visual::SaveGame,
+        Visual::FourPlaces,
+        Visual::Loop,
+        Visual::Badges,
+        Visual::Staging,
+        Visual::Timeline,
+        Visual::Branches,
+        Visual::Conflict,
+        Visual::Remote,
+        Visual::Rewind,
+        Visual::Console,
+        Visual::Keys,
+        Visual::Question,
+        Visual::Shield,
+        Visual::Command,
+        Visual::CommandIndex,
+    ] {
+        assert!(visuals.contains(&format!("{v:?}")), "guide is missing visual {v:?}");
+    }
+    assert!(styles.len() >= 5);
+}
+
+// ---------------------------------------------------------------- command line
+
+#[test]
+fn git_quote_and_split_args() {
+    assert_eq!(git::quote("a\"b\\c"), "\"a\\\"b\\\\c\"");
+    assert_eq!(
+        git::split_args(r#"commit -m "hello world" --amend"#),
+        vec!["commit", "-m", "hello world", "--amend"]
+    );
+    assert!(git::split_args("   ").is_empty());
+    assert_eq!(
+        git::split_args(r#"a "b \"c\" d" e"#),
+        vec!["a", "b \"c\" d", "e"]
+    );
+}
+
+// ---------------------------------------------------------------- git layer
+
+static REPO_SEQ: AtomicUsize = AtomicUsize::new(0);
+
+struct TempRepo {
+    dir: PathBuf,
+}
+
+impl TempRepo {
+    fn new(tag: &str) -> Self {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let seq = REPO_SEQ.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!(
+            "echogit-test-{}-{}-{}-{}",
+            std::process::id(),
+            stamp,
+            seq,
+            tag
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp repo dir");
+        Self { dir }
+    }
+
+    fn git(&self) -> GitClient {
+        GitClient::new(self.dir.to_string_lossy().to_string())
+    }
+
+    fn write(&self, name: &str, body: &str) {
+        std::fs::write(self.dir.join(name), body).expect("write test file");
+    }
+
+    fn read(&self, name: &str) -> String {
+        std::fs::read_to_string(self.dir.join(name)).expect("read test file")
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.join(name)
+    }
+}
+
+impl Drop for TempRepo {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn init_repo(repo: &TempRepo) -> String {
+    let git = repo.git();
+    let init = git.run("init");
+    assert!(init.ok(), "git init failed: {}", init.text());
+
+    assert!(git.run_args(&["config", "user.name", "EchoGit Test"]).ok());
+    assert!(git.run_args(&["config", "user.email", "echogit@example.test"]).ok());
+    assert!(git.run_args(&["config", "commit.gpgsign", "false"]).ok());
+    // Keep working-tree bytes identical to what the test writes.
+    assert!(git.run_args(&["config", "core.autocrlf", "false"]).ok());
+
+    // HEAD is unborn until the first commit, so take the branch name from
+    // `status --branch` rather than `rev-parse --abbrev-ref HEAD`.
+    let branch = git.get_status().branch;
+    assert!(!branch.is_empty() && branch != "?", "no branch after init");
+    branch
+}
+
+fn find<'a>(status: &'a RepoStatus, path: &str) -> &'a ChangeItem {
+    status
+        .items
+        .iter()
+        .find(|c| c.path == path)
+        .unwrap_or_else(|| panic!("{path} missing from status: {status:?}"))
+}
+
+#[test]
+fn git_version_is_available() {
+    let version = git::git_version();
+    assert!(version.contains("git version"), "unexpected git version: {version}");
+}
+
+#[test]
+fn git_resolve_root_detects_repository() {
+    let repo = TempRepo::new("root");
+    let git = repo.git();
+    assert!(git.run("init").ok());
+    let root = git::resolve_root(&repo.dir.to_string_lossy()).expect("resolve_root");
+    let found = Path::new(&root).canonicalize().unwrap();
+    let expected = repo.dir.canonicalize().unwrap();
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn git_resolve_root_rejects_plain_directory() {
+    let repo = TempRepo::new("not-a-repo");
+    assert!(git::resolve_root(&repo.dir.to_string_lossy()).is_none());
+}
+
+#[test]
+fn git_workflow_status_diff_commit_stage_discard() {
+    let repo = TempRepo::new("workflow");
+    let branch = init_repo(&repo);
+    let git = repo.git();
+
+    repo.write("hello.txt", "one\n");
+
+    let status = git.get_status();
+    assert_eq!(status.branch, branch);
+    let item = find(&status, "hello.txt");
+    assert!(item.untracked());
+    assert_eq!(item.display_code(), '?');
+
+    let untracked_diff = git.diff_untracked("hello.txt");
+    assert!(untracked_diff.contains("hello.txt"));
+    assert!(untracked_diff.contains("+one"));
+
+    assert!(git.stage("hello.txt").ok());
+    let status = git.get_status();
+    let item = find(&status, "hello.txt");
+    assert!(item.staged());
+    assert_eq!(item.display_code(), 'A');
+    assert_eq!(status.staged_count(), 1);
+
+    let cached = git.diff_cached("hello.txt");
+    assert!(cached.contains("+one"));
+
+    let commit = git.run_args(&["commit", "-m", "first commit"]);
+    assert!(commit.ok(), "commit failed: {}", commit.text());
+    assert!(git.has_head());
+
+    let log = git.get_log(5);
+    assert_eq!(log[0].subject, "first commit");
+    assert!(!log[0].hash.is_empty());
+    assert!(!log[0].short.is_empty());
+
+    assert!(git.get_branches().iter().any(|b| b == &branch));
+    assert!(git.show_commit(&log[0].hash).contains("first commit"));
+
+    // Unstaged modification.
+    repo.write("hello.txt", "two\n");
+    let status = git.get_status();
+    let item = find(&status, "hello.txt");
+    assert!(item.unstaged());
+    assert_eq!(item.display_code(), 'M');
+    let work = git.diff_worktree("hello.txt");
+    assert!(work.contains("-one"));
+    assert!(work.contains("+two"));
+
+    // Stage then unstage.
+    assert!(git.stage("hello.txt").ok());
+    assert!(git.get_status().items.iter().any(|c| c.path == "hello.txt" && c.staged()));
+    assert!(git.unstage("hello.txt").ok());
+    let status = git.get_status();
+    let item = find(&status, "hello.txt");
+    assert!(item.unstaged() && !item.staged());
+
+    // Discard restores the committed content.
+    assert!(git.discard(item).ok());
+    assert_eq!(repo.read("hello.txt"), "one\n");
+    assert!(!git.get_status().items.iter().any(|c| c.path == "hello.txt"));
+
+    // Discard an untracked file removes it.
+    repo.write("scratch.txt", "temporary\n");
+    let status = git.get_status();
+    let item = find(&status, "scratch.txt");
+    assert!(item.untracked());
+    assert!(git.discard(item).ok());
+    assert!(!repo.path("scratch.txt").exists());
+}
+
+#[test]
+fn git_commit_message_with_quotes_survives() {
+    let repo = TempRepo::new("quotes");
+    init_repo(&repo);
+    let git = repo.git();
+    repo.write("a.txt", "x\n");
+    assert!(git.stage("a.txt").ok());
+    let r = git.run_args(&["commit", "-m", "fix: \"quoted\" subject"]);
+    assert!(r.ok(), "commit failed: {}", r.text());
+    assert_eq!(git.get_log(1)[0].subject, "fix: \"quoted\" subject");
+}
+
+#[test]
+fn git_unstage_works_before_first_commit() {
+    let repo = TempRepo::new("unstage-empty");
+    init_repo(&repo);
+    let git = repo.git();
+    repo.write("first.txt", "a\n");
+    assert!(git.stage("first.txt").ok());
+    assert!(find(&git.get_status(), "first.txt").staged());
+    assert!(git.unstage("first.txt").ok());
+    let status = git.get_status();
+    assert_eq!(find(&status, "first.txt").display_code(), '?');
+}
+
+#[test]
+fn git_log_reports_relative_date_and_author() {
+    let repo = TempRepo::new("log");
+    init_repo(&repo);
+    let git = repo.git();
+    repo.write("b.txt", "b\n");
+    assert!(git.stage("b.txt").ok());
+    assert!(git.run_args(&["commit", "-m", "second"]).ok());
+    let entry = &git.get_log(1)[0];
+    assert_eq!(entry.author, "EchoGit Test");
+    assert!(!entry.when.is_empty());
+    assert_eq!(entry.subject, "second");
+}

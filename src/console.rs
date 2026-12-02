@@ -1,0 +1,428 @@
+//! Console output buffer + ANSI handling, from `src/ConsolePanel.cs`.
+
+use std::io::Write;
+use std::process::{ChildStdin, Command, Stdio};
+use std::sync::{mpsc, Arc, Mutex};
+
+use crate::theme;
+use crate::ui::TextEdit;
+
+pub const OUTPUT_CAP: usize = 250_000;
+const TRIM_CHUNK: usize = 120_000;
+
+#[derive(Clone, Debug, Default)]
+pub struct ConsoleLine {
+    pub runs: Vec<(String, u32)>,
+}
+
+impl ConsoleLine {
+    pub fn text(&self) -> String {
+        let mut s = String::new();
+        for (t, _) in &self.runs {
+            s.push_str(t);
+        }
+        s
+    }
+    fn len_chars(&self) -> usize {
+        self.runs.iter().map(|(t, _)| t.chars().count()).sum()
+    }
+    fn push(&mut self, text: &str, color: u32) {
+        if let Some(last) = self.runs.last_mut() {
+            if last.1 == color {
+                last.0.push_str(text);
+                return;
+            }
+        }
+        self.runs.push((text.to_string(), color));
+    }
+    fn backspace(&mut self) {
+        if let Some(last) = self.runs.last_mut() {
+            last.0.pop();
+            if last.0.is_empty() {
+                self.runs.pop();
+            }
+        }
+    }
+}
+
+pub struct Console {
+    pub lines: Vec<ConsoleLine>,
+    pub chars: usize,
+    pub history: Vec<String>,
+    pub hist_index: usize,
+    pub draft: String,
+    pub work_dir: String,
+    pub running: bool,
+    pub pid: Option<u32>,
+    pub stdin: Arc<Mutex<Option<ChildStdin>>>,
+    pub scroll: f32,
+    pub input: TextEdit,
+    pub suggestion: Option<usize>,
+    pub suggestions: Vec<String>,
+    pub error_tail: Option<String>,
+}
+
+impl Default for Console {
+    fn default() -> Self {
+        Self {
+            lines: vec![ConsoleLine::default()],
+            chars: 0,
+            history: Vec::new(),
+            hist_index: 0,
+            draft: String::new(),
+            work_dir: String::new(),
+            running: false,
+            pid: None,
+            stdin: Arc::new(Mutex::new(None)),
+            scroll: 0.0,
+            input: TextEdit::default(),
+            suggestion: None,
+            suggestions: Vec::new(),
+            error_tail: None,
+        }
+    }
+}
+
+impl Console {
+    pub fn clear(&mut self) {
+        self.lines = vec![ConsoleLine::default()];
+        self.chars = 0;
+        self.scroll = 0.0;
+    }
+
+    pub fn banner(&mut self) {
+        self.clear();
+        self.write_line("EchoGit2 console", theme::ACCENT);
+        let wd = if self.work_dir.is_empty() { "(none)" } else { &self.work_dir };
+        self.write_line(&format!("Working directory: {wd}"), theme::MUTED);
+        self.write_line(
+            "Any command works here \u{2014} git or Windows shell. Output streams live, and stdin is forwarded while a command runs.",
+            theme::FAINT,
+        );
+        self.write_line("", theme::TEXT);
+    }
+
+    pub fn echo_git(&mut self, cmd: &str) {
+        self.write("> ", theme::ACCENT);
+        self.write(&format!("git {cmd}"), theme::TEXT);
+        self.new_line();
+    }
+
+    pub fn note(&mut self, text: &str, error: bool) {
+        self.write_line(text, if error { theme::RED } else { theme::FAINT });
+    }
+
+    pub fn write_line(&mut self, text: &str, color: u32) {
+        self.write(text, color);
+        self.new_line();
+    }
+
+    pub fn write(&mut self, text: &str, color: u32) {
+        if text.is_empty() {
+            return;
+        }
+        if self.lines.is_empty() {
+            self.lines.push(ConsoleLine::default());
+        }
+        if let Some(last) = self.lines.last_mut() {
+            last.push(text, color);
+        }
+        self.chars += text.chars().count();
+    }
+
+    pub fn new_line(&mut self) {
+        self.lines.push(ConsoleLine::default());
+        self.chars += 1;
+    }
+
+    fn erase_current_line(&mut self) {
+        if let Some(last) = self.lines.last_mut() {
+            let removed: usize = last.len_chars();
+            last.runs.clear();
+            self.chars = self.chars.saturating_sub(removed);
+        }
+    }
+
+    fn backspace(&mut self) {
+        if let Some(last) = self.lines.last_mut() {
+            last.backspace();
+            self.chars = self.chars.saturating_sub(1);
+        }
+    }
+
+    /// Streaming chunk from stdout (err = true uses the pink error base color).
+    pub fn apply_chunk(&mut self, s: &str, is_err: bool) {
+        if s.is_empty() {
+            return;
+        }
+        let base = if is_err { theme::CONSOLE_STDERR } else { theme::TEXT };
+        let mut cur_color = base;
+        let bytes: Vec<char> = s.chars().collect();
+        let mut run = String::new();
+        let mut i = 0usize;
+        while i < bytes.len() {
+            let ch = bytes[i];
+            if ch == '\u{1b}' {
+                self.flush_run(&mut run, cur_color);
+                i = Self::parse_ansi(&bytes, i, &mut cur_color);
+                continue;
+            }
+            if ch == '\r' {
+                self.flush_run(&mut run, cur_color);
+                if i + 1 < bytes.len() && bytes[i + 1] == '\n' {
+                    self.new_line();
+                    i += 2;
+                    continue;
+                }
+                self.erase_current_line();
+                i += 1;
+                continue;
+            }
+            if ch == '\n' {
+                self.flush_run(&mut run, cur_color);
+                self.new_line();
+                i += 1;
+                continue;
+            }
+            if ch == '\u{8}' {
+                self.flush_run(&mut run, cur_color);
+                self.backspace();
+                i += 1;
+                continue;
+            }
+            run.push(ch);
+            i += 1;
+        }
+        self.flush_run(&mut run, cur_color);
+        self.trim();
+    }
+
+    fn flush_run(&mut self, run: &mut String, color: u32) {
+        if run.is_empty() {
+            return;
+        }
+        let text = std::mem::take(run);
+        self.write(&text, color);
+    }
+
+    fn parse_ansi(s: &[char], i: usize, cur_color: &mut u32) -> usize {
+        let mut j = i + 1;
+        if j >= s.len() {
+            return s.len();
+        }
+        if s[j] == '[' {
+            j += 1;
+            let start = j;
+            while j < s.len() && !(s[j] >= '@' && s[j] <= '~') {
+                j += 1;
+            }
+            if j >= s.len() {
+                return s.len();
+            }
+            let final_ch = s[j];
+            let body: String = s[start..j].iter().collect();
+            if final_ch == 'm' {
+                Self::apply_sgr(&body, cur_color);
+            }
+            return j + 1;
+        }
+        j + 1
+    }
+
+    fn apply_sgr(body: &str, cur_color: &mut u32) {
+        if body.is_empty() {
+            *cur_color = theme::TEXT;
+            return;
+        }
+        for part in body.split(';') {
+            let Ok(v) = part.parse::<i32>() else { continue };
+            match v {
+                0 => *cur_color = theme::TEXT,
+                39 => *cur_color = theme::TEXT,
+                31 | 91 => *cur_color = theme::RED,
+                32 | 92 => *cur_color = theme::GREEN,
+                33 | 93 => *cur_color = theme::YELLOW,
+                34 | 94 => *cur_color = theme::ACCENT,
+                35 | 95 => *cur_color = theme::PURPLE,
+                36 | 96 => *cur_color = theme::CONSOLE_CYAN,
+                37 | 97 => *cur_color = theme::TEXT,
+                90 => *cur_color = theme::MUTED,
+                _ => {}
+            }
+        }
+    }
+
+    fn trim(&mut self) {
+        if self.chars <= OUTPUT_CAP {
+            return;
+        }
+        let mut removed = 0usize;
+        while removed < TRIM_CHUNK && !self.lines.is_empty() {
+            let first = &mut self.lines[0];
+            let n = first.len_chars();
+            if removed + n <= TRIM_CHUNK {
+                self.lines.remove(0);
+                removed += n + 1;
+            } else {
+                let take = TRIM_CHUNK - removed;
+                let text = first.text();
+                let rest: String = text.chars().skip(take).collect();
+                *first = ConsoleLine { runs: vec![(rest, theme::TEXT)] };
+                removed = TRIM_CHUNK;
+            }
+        }
+        self.chars = self.chars.saturating_sub(removed);
+    }
+
+    pub fn add_history(&mut self, cmd: &str) {
+        if self.history.last().map(|s| s == cmd) != Some(true) {
+            self.history.push(cmd.to_string());
+        }
+        if self.history.len() > 200 {
+            self.history.remove(0);
+        }
+        self.hist_index = self.history.len();
+        self.draft.clear();
+    }
+
+    pub fn history_prev(&mut self) {
+        if self.history.is_empty() {
+            return;
+        }
+        if self.hist_index == self.history.len() {
+            self.draft = self.input.text.clone();
+        }
+        if self.hist_index > 0 {
+            self.hist_index -= 1;
+        }
+        self.input.set_text(self.history[self.hist_index].clone());
+    }
+
+    pub fn history_next(&mut self) {
+        if self.hist_index >= self.history.len() {
+            return;
+        }
+        self.hist_index += 1;
+        let text = if self.hist_index == self.history.len() {
+            self.draft.clone()
+        } else {
+            self.history[self.hist_index].clone()
+        };
+        self.input.set_text(text);
+    }
+
+    pub fn send_stdin(&mut self, line: &str) {
+        let mut guard = self.stdin.lock().unwrap();
+        if let Some(pipe) = guard.as_mut() {
+            let _ = pipe.write_all(format!("{line}\r\n").as_bytes());
+            let _ = pipe.flush();
+            drop(guard);
+            self.write(&format!("\u{2192} {line}"), theme::FAINT);
+            self.new_line();
+        }
+    }
+}
+
+pub enum ConsoleEvent {
+    Chunk(String, bool),
+    StdoutDone,
+    Finished(i32),
+    Failed(String),
+}
+
+/// Launch `cmd.exe /d /s /c "chcp 65001>nul & <cmd>"`, streaming output through a channel.
+pub fn spawn_command(cmd: &str, work_dir: &str, stdin: Arc<Mutex<Option<ChildStdin>>>) -> (mpsc::Receiver<ConsoleEvent>, u32) {
+    let (tx, rx) = mpsc::channel();
+    let mut command = Command::new("cmd.exe");
+    command
+        .arg("/d")
+        .arg("/s")
+        .arg("/c")
+        .arg(format!("chcp 65001>nul & {cmd}"));
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env("GIT_PAGER", "cat")
+        .env("PAGER", "cat")
+        .env("GIT_TERMINAL_PROMPT", "1")
+        .env("GIT_FLUSH", "1")
+        .env("TERM", "dumb");
+    if !work_dir.is_empty() {
+        command.current_dir(work_dir);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let mut child = match command.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = tx.send(ConsoleEvent::Failed(e.to_string()));
+            return (rx, 0);
+        }
+    };
+    let pid = child.id();
+    if let Some(pipe) = child.stdin.take() {
+        *stdin.lock().unwrap() = Some(pipe);
+    }
+    let out_tx = tx.clone();
+    if let Some(mut so) = child.stdout.take() {
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut buf = [0u8; 2048];
+            loop {
+                match so.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let text = String::from_utf8_lossy(&buf[..n]).into_owned();
+                        if out_tx.send(ConsoleEvent::Chunk(text, false)).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+    }
+    let err_tx = tx.clone();
+    if let Some(mut se) = child.stderr.take() {
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut buf = [0u8; 2048];
+            loop {
+                match se.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let text = String::from_utf8_lossy(&buf[..n]).into_owned();
+                        if err_tx.send(ConsoleEvent::Chunk(text, true)).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+    }
+    std::thread::spawn(move || {
+        let _ = tx.send(ConsoleEvent::StdoutDone);
+        let code = match child.wait() {
+            Ok(status) => status.code().unwrap_or(-1),
+            Err(_) => -1,
+        };
+        let _ = tx.send(ConsoleEvent::Finished(code));
+    });
+    (rx, pid)
+}
+
+pub fn kill_tree(pid: u32) {
+    let mut command = Command::new("taskkill");
+    command.arg("/T").arg("/F").arg("/PID").arg(pid.to_string());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    if let Ok(mut child) = command.spawn() {
+        let _ = child.wait();
+    }
+}

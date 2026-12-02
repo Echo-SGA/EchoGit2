@@ -1,0 +1,175 @@
+//! Persistence of window state and recent repositories, from `src/MainForm.Actions.cs`.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub const NAME: &str = "EchoGit2";
+pub const VERSION: &str = "1.2.0";
+pub const TAGLINE: &str = "A fast, friendly Git client \u{2014} no installs, no fuss.";
+
+pub fn title() -> String {
+    format!("{NAME} {VERSION}")
+}
+
+fn appdata() -> PathBuf {
+    PathBuf::from(std::env::var("APPDATA").unwrap_or_default())
+}
+
+pub fn data_dir() -> PathBuf {
+    appdata().join(NAME)
+}
+
+pub fn ensure_data_dir() {
+    let dir = data_dir();
+    if dir.is_dir() {
+        return;
+    }
+    let _ = fs::create_dir_all(&dir);
+    let old = appdata().join("EasyGit");
+    if !old.is_dir() {
+        return;
+    }
+    for name in ["settings.txt", "recent.txt"] {
+        let src = old.join(name);
+        let dst = dir.join(name);
+        if src.is_file() && !dst.exists() {
+            let _ = fs::copy(src, dst);
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Settings {
+    pub width: Option<f32>,
+    pub height: Option<f32>,
+    pub maximized: bool,
+    pub split: Option<i32>,
+    pub help_lang: String,
+    pub last_repo: Option<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            width: None,
+            height: None,
+            maximized: false,
+            split: None,
+            help_lang: String::new(),
+            last_repo: None,
+        }
+    }
+}
+
+fn settings_file() -> PathBuf {
+    data_dir().join("settings.txt")
+}
+
+fn recent_file() -> PathBuf {
+    data_dir().join("recent.txt")
+}
+
+pub fn load_settings() -> Settings {
+    ensure_data_dir();
+    let mut s = Settings::default();
+    let Ok(text) = fs::read_to_string(settings_file()) else {
+        return s;
+    };
+    for line in text.lines() {
+        let Some(eq) = line.find('=') else { continue };
+        if eq == 0 {
+            continue;
+        }
+        let k = line[..eq].trim();
+        let v = line[eq + 1..].trim();
+        match k {
+            "w" => {
+                if let Ok(w) = v.parse::<f32>() {
+                    if w > 400.0 {
+                        s.width = Some(w);
+                    }
+                }
+            }
+            "h" => {
+                if let Ok(h) = v.parse::<f32>() {
+                    if h > 300.0 {
+                        s.height = Some(h);
+                    }
+                }
+            }
+            "max" => s.maximized = v == "1",
+            "split" => s.split = v.parse::<i32>().ok(),
+            "helpLang" => {
+                if v == "ru" || v == "en" {
+                    s.help_lang = v.to_string();
+                }
+            }
+            "lastRepo" => {
+                let p = v.to_string();
+                if !p.is_empty() && Path::new(&p).is_dir() {
+                    s.last_repo = Some(p);
+                }
+            }
+            _ => {}
+        }
+    }
+    s
+}
+
+pub fn save_settings(last_repo: Option<&str>, width: f32, height: f32, maximized: bool, split: i32, help_lang: &str) {
+    ensure_data_dir();
+    let text = format!(
+        "lastRepo={}\nw={}\nh={}\nmax={}\nsplit={}\nhelpLang={}\n",
+        last_repo.unwrap_or(""),
+        width.round() as i32,
+        height.round() as i32,
+        if maximized { "1" } else { "0" },
+        split,
+        help_lang
+    );
+    let _ = fs::write(settings_file(), text);
+}
+
+pub fn read_recent() -> Vec<String> {
+    let mut list = Vec::new();
+    if let Ok(text) = fs::read_to_string(recent_file()) {
+        for line in text.lines() {
+            let s = line.trim();
+            if !s.is_empty() && !list.iter().any(|x: &String| x == s) {
+                list.push(s.to_string());
+            }
+        }
+    }
+    list
+}
+
+pub fn write_recent(list: &[String]) {
+    let _ = fs::write(recent_file(), list.join("\n") + "\n");
+}
+
+pub fn add_recent(path: &str) -> Vec<String> {
+    let mut list = read_recent();
+    list.retain(|s| !s.eq_ignore_ascii_case(path));
+    list.insert(0, path.to_string());
+    if list.len() > 12 {
+        list.truncate(12);
+    }
+    let _ = ensure_data_dir();
+    write_recent(&list);
+    list
+}
+
+pub fn remove_recent(path: &str) -> Vec<String> {
+    let mut list = read_recent();
+    list.retain(|s| !s.eq_ignore_ascii_case(path));
+    write_recent(&list);
+    list
+}
+
+/// File-name part of a path, tolerating trailing separators.
+pub fn file_name(path: &str) -> String {
+    Path::new(path.trim_end_matches(['\\', '/']))
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
