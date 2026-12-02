@@ -945,7 +945,7 @@ impl Render for ResolverView {
                         this.menu = None;
                         cx.notify();
                     }))
-                    .child(box_el),
+                    .child(dropdown_enter("resolve-menu-pop", box_el)),
             );
         }
 

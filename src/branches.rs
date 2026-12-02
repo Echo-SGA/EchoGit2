@@ -901,7 +901,7 @@ impl BranchInspector {
             inner = inner.child(self.author_row(index, entry, cx));
         }
 
-        div()
+        let menu = div()
             .id("branch-author-menu")
             .absolute()
             .right(px(18.0))
@@ -923,7 +923,8 @@ impl BranchInspector {
                 cx.stop_propagation();
                 cx.notify();
             }))
-            .child(inner)
+            .child(inner);
+        dropdown_enter("branch-author-menu-pop", menu)
     }
 
     fn author_all_row(&self, cx: &mut Context<Self>) -> Stateful<Div> {

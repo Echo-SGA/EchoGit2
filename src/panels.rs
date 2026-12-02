@@ -1724,7 +1724,7 @@ impl EchoApp {
             })
     }
 
-    fn suggestions_popup(&mut self, w: f32, cx: &mut Context<Self>) -> Div {
+    fn suggestions_popup(&mut self, w: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let pad = 14.0;
         let input_x = pad + 20.0;
         let input_w = f32::max(120.0, w - input_x - pad - 58.0 - 12.0);
@@ -1783,7 +1783,7 @@ impl EchoApp {
                     .child(pick.clone()),
             );
         }
-        popup
+        dropdown_enter("console-suggestions-pop", popup)
     }
 
     // ------------------------------------------------------------ welcome
@@ -2101,6 +2101,7 @@ impl EchoApp {
                     .child(label),
             );
         }
+        let box_el = dropdown_enter("menu-pop", box_el);
         div()
             .absolute()
             .left(px(0.0))

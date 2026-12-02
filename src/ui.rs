@@ -703,6 +703,18 @@ pub fn loading_dots(size: f32, color: u32) -> impl IntoElement {
     )
 }
 
+/// Fade and lift a popup into place when it is first mounted.
+pub fn dropdown_enter<E>(id: impl Into<ElementId>, element: E) -> impl IntoElement
+where
+    E: IntoElement + Styled + 'static,
+{
+    element.with_animation(
+        id,
+        Animation::new(Duration::from_millis(140)).with_easing(ease_out_quint()),
+        |el, t| el.opacity(t).mt(px(-4.0 * (1.0 - t))),
+    )
+}
+
 /// A thin indeterminate sweep along the bottom edge of the top bar.
 pub fn top_progress(width: f32, color: u32) -> Div {
     let segment = (width * 0.18).clamp(90.0, 220.0);
