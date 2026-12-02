@@ -3,6 +3,33 @@
 All notable changes to EchoGit2 are documented here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.4.0] - 2026-12-02
+
+### Changed
+
+- Refreshes are much faster. The commit history is reloaded only when `HEAD`
+  changes, so staging, unstaging and working-tree edits no longer re-read and
+  re-parse 250 commits. Status, history and branch queries run in parallel.
+- The changed-files list caches row layout and no longer clones every row on
+  each frame, so scrolling and repainting stay smooth with large working trees.
+- Diff parsing for working-tree and commit diffs now happens off the UI thread,
+  and an unchanged selected file is not re-diffed on background refreshes.
+- Console trimming drops old output in one pass instead of shifting the buffer
+  line by line, keeping long console sessions responsive.
+- The branch inspector caches its filtered and sorted rows, author list and
+  user-branch count; repaints no longer re-sort or rebuild them.
+- Git output parsing allocates less: command output is decoded without an extra
+  copy, CR stripping no longer copies whole buffers, and log and branch fields
+  are parsed without per-entry vectors.
+- The status-bar summary is rebuilt once per refresh instead of every frame.
+- Background refreshes no longer reset the history scroll position when the
+  commit list has not changed.
+
+### Fixed
+
+- Manual refresh still updates relative commit dates even when `HEAD` has not
+  moved.
+
 ## [1.3.0] - 2026-12-02
 
 ### Added
@@ -118,6 +145,7 @@ self-contained executable.
 - Welcome screen with recent repositories and drag-and-drop.
 - Window size, splitter position and last repository persistence.
 
+[1.4.0]: https://github.com/Echo-SGA/EchoGit2/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/Echo-SGA/EchoGit2/compare/v1.2.2...v1.3.0
 [1.2.2]: https://github.com/Echo-SGA/EchoGit2/compare/v1.2.1...v1.2.2
 [1.2.1]: https://github.com/Echo-SGA/EchoGit2/compare/v1.2.0...v1.2.1
