@@ -695,9 +695,7 @@ pub fn loading_dots(size: f32, color: u32) -> impl IntoElement {
     }
     row.with_animation(
         "loading-dots",
-        Animation::new(Duration::from_millis(1_000))
-            .repeat()
-            .with_max_fps(30.0),
+        Animation::new(Duration::from_millis(1_000)).repeat(),
         |el, t| {
             let wave = (t * std::f32::consts::TAU).sin() * 0.5 + 0.5;
             el.opacity(0.3 + 0.7 * wave)
@@ -729,7 +727,6 @@ pub fn top_progress(width: f32, color: u32) -> Div {
                     "top-progress",
                     Animation::new(Duration::from_millis(1_250))
                         .repeat()
-                        .with_max_fps(30.0)
                         .with_easing(ease_in_out),
                     move |el, t| el.left(px(-segment + travel * t)),
                 ),
