@@ -693,6 +693,28 @@ pub fn measure(cell: std::rc::Rc<std::cell::Cell<f32>>) -> impl IntoElement {
     .size_full()
 }
 
+/// Records its painted width into `cell` so horizontal scroll clamps can use
+/// the real viewport.
+pub fn measure_width(cell: std::rc::Rc<std::cell::Cell<f32>>) -> impl IntoElement {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let cell: Rc<Cell<f32>> = cell;
+    canvas(
+        move |bounds, window, _cx| {
+            let w = f32::from(bounds.size.width);
+            if (cell.get() - w).abs() > 0.5 {
+                cell.set(w);
+                window.request_animation_frame();
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .left(px(0.0))
+    .top(px(0.0))
+    .size_full()
+}
+
 impl TextEdit {
     /// Keyboard editing shared by every text field in the app.
     pub fn edit_key_pub(edit: &mut TextEdit, ks: &Keystroke, cx: &mut App) {

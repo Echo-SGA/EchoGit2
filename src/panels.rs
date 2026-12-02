@@ -993,34 +993,83 @@ impl EchoApp {
 
     // ------------------------------------------------------------ generic pieces
 
-    fn doc_view(&mut self, id: &'static str, cx: &mut Context<Self>) -> Div {
-        let (view_h, content_h, scroll, hot, vh) = {
-            let v = if id == "diff" { &self.diff } else { &self.commit_diff };
-            let vh = { let x = v.view_h.get(); if x <= 0.0 { 500.0 } else { x } };
-            let scroll = v.scroll.clamp(0.0, (v.content_h() - vh).max(0.0));
-            (vh, v.content_h(), scroll, v.hot, v.view_h.clone())
-        };
+    fn doc_ref(&self, id: &str) -> &DocView {
         if id == "diff" {
-            self.diff.scroll = scroll;
+            &self.diff
         } else {
-            self.commit_diff.scroll = scroll;
+            &self.commit_diff
         }
+    }
+
+    fn doc_mut(&mut self, id: &str) -> &mut DocView {
+        if id == "diff" {
+            &mut self.diff
+        } else {
+            &mut self.commit_diff
+        }
+    }
+
+    fn doc_view(&mut self, id: &'static str, cx: &mut Context<Self>) -> Div {
+        let (view_h, view_w, content_h, content_w, scroll, hscroll, hot, vh, vw) = {
+            let v = self.doc_ref(id);
+            let vh = {
+                let x = v.view_h.get();
+                if x <= 0.0 {
+                    500.0
+                } else {
+                    x
+                }
+            };
+            let vw = {
+                let x = v.view_w.get();
+                if x <= 0.0 {
+                    600.0
+                } else {
+                    x
+                }
+            };
+            let scroll = v.scroll.clamp(0.0, (v.content_h() - vh).max(0.0));
+            let hscroll = v.hscroll.clamp(0.0, (v.content_w - vw).max(0.0));
+            (
+                vh,
+                vw,
+                v.content_h(),
+                v.content_w,
+                scroll,
+                hscroll,
+                v.hot,
+                v.view_h.clone(),
+                v.view_w.clone(),
+            )
+        };
+        {
+            let v = self.doc_mut(id);
+            v.scroll = scroll;
+            v.hscroll = hscroll;
+        }
+
         let mut container = div()
             .relative()
             .w_full()
             .h_full()
             .overflow_hidden()
             .bg(rgb(SURFACE))
-            
             .on_scroll_wheel(cx.listener(move |this: &mut Self, ev: &ScrollWheelEvent, _, cx| {
-                let dy = f32::from(ev.delta.pixel_delta(px(ROW_H)).y);
-                let v = if id == "diff" { &mut this.diff } else { &mut this.commit_diff };
-                let maxs = v.max_scroll();
-                v.scroll = (v.scroll - dy).clamp(0.0, maxs);
+                let p = ev.delta.pixel_delta(px(ROW_H));
+                let mut dx = f32::from(p.x);
+                let mut dy = f32::from(p.y);
+                // Shift+wheel is the mouse-only way to scroll sideways.
+                if ev.modifiers.shift {
+                    dx += dy;
+                    dy = 0.0;
+                }
+                let v = this.doc_mut(id);
+                v.hscroll = (v.hscroll - dx).clamp(0.0, v.max_hscroll());
+                v.scroll = (v.scroll - dy).clamp(0.0, v.max_scroll());
                 cx.notify();
             }))
             .on_mouse_move(cx.listener(move |this: &mut Self, ev: &MouseMoveEvent, _, cx| {
-                let v = if id == "diff" { &mut this.diff } else { &mut this.commit_diff };
+                let v = this.doc_mut(id);
                 if v.dragging {
                     let view_h = v.view_h.get();
                     let content = v.content_h();
@@ -1032,24 +1081,36 @@ impl EchoApp {
                     v.scroll = maxs * py / span;
                     cx.notify();
                 }
+                if v.hdragging {
+                    let view_w = v.view_w.get().max(1.0);
+                    let content = v.content_w.max(1.0);
+                    let track_w = (view_w - 8.0).max(1.0);
+                    let thumb_w = f32::max(30.0, track_w * view_w / content);
+                    let span = (track_w - thumb_w).max(1.0);
+                    let maxs = (content - view_w).max(0.0);
+                    let px_ = (f32::from(ev.position.x) - 4.0 - v.hdrag_off).clamp(0.0, span);
+                    v.hscroll = maxs * px_ / span;
+                    cx.notify();
+                }
             }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(move |this: &mut Self, _, _, cx| {
-                    let v = if id == "diff" { &mut this.diff } else { &mut this.commit_diff };
-                    if v.dragging {
+                    let v = this.doc_mut(id);
+                    if v.dragging || v.hdragging {
                         v.dragging = false;
+                        v.hdragging = false;
                         cx.notify();
                     }
                 }),
             );
 
         let first = (scroll / ROW_H).floor().max(0.0) as usize;
-        let last = (((scroll + view_h) / ROW_H).ceil() as usize + 1).min(
-            if id == "diff" { self.diff.lines.len() } else { self.commit_diff.lines.len() },
-        );
+        let last = (((scroll + view_h) / ROW_H).ceil() as usize + 1)
+            .min(self.doc_ref(id).lines.len());
+        let row_w = content_w.max(view_w).max(1.0);
         for i in first..last {
-            let v = if id == "diff" { &self.diff } else { &self.commit_diff };
+            let v = self.doc_ref(id);
             if i >= v.lines.len() {
                 break;
             }
@@ -1057,9 +1118,9 @@ impl EchoApp {
             let top = i as f32 * ROW_H - scroll;
             let mut row = div()
                 .absolute()
-                .left(px(0.0))
+                .left(px(-hscroll))
                 .top(px(top))
-                .w_full()
+                .w(px(row_w))
                 .h(px(ROW_H))
                 .font_family(MONO_FAMILY)
                 .text_size(RTF_BODY)
@@ -1072,10 +1133,110 @@ impl EchoApp {
             container = container.child(row.child(line.text.clone()));
         }
         container = container.child(measure(vh.clone()));
+        container = container.child(measure_width(vw.clone()));
         let bar_id = if id == "diff" { 2 } else { 3 };
         let bar = self.scrollbar_overlay(bar_id, content_h, vh, scroll, hot, cx);
-        container.child(bar)
+        container = container.child(bar);
+        if content_w > view_w + 0.5 {
+            let hhot = self.doc_ref(id).hdragging;
+            let hbar = self.hscrollbar_overlay(id, content_w, view_w, hscroll, hhot, cx);
+            container = container.child(hbar);
+        }
+        container
     }
+
+    fn hscrollbar_overlay(
+        &mut self,
+        id: &'static str,
+        content_w: f32,
+        view_w: f32,
+        scroll: f32,
+        hot: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let bar = canvas(
+            move |bounds, _, _| bounds,
+            move |bounds, _, window, _| {
+                let h = f32::from(bounds.size.height);
+                let w = f32::from(bounds.size.width);
+                if h <= 0.0 || w <= 0.0 || content_w <= view_w + 0.5 {
+                    return;
+                }
+                let track_w = (w - 8.0).max(1.0);
+                let thumb_w = f32::max(30.0, track_w * view_w / content_w.max(1.0));
+                let maxs = (content_w - view_w).max(0.0);
+                let thumb_x = 4.0
+                    + if maxs <= 0.0 {
+                        0.0
+                    } else {
+                        (track_w - thumb_w) * (scroll / maxs)
+                    };
+                let x = f32::from(bounds.origin.x) + thumb_x;
+                let y = f32::from(bounds.origin.y) + (h - 4.0) / 2.0;
+                let color = if hot { mix(BORDER, TEXT, 0.35) } else { BORDER };
+                window.paint_quad(PaintQuad {
+                    bounds: Bounds {
+                        origin: point(px(x), px(y)),
+                        size: size(px(thumb_w), px(4.0)),
+                    },
+                    corner_radii: Corners::all(px(2.0)),
+                    background: rgb(color).into(),
+                    border_widths: Edges::all(px(0.0)),
+                    border_color: transparent_black(),
+                    border_style: BorderStyle::default(),
+                });
+            },
+        )
+        .absolute()
+        .left(px(0.0))
+        .bottom(px(0.0))
+        .h_full()
+        .w_full();
+
+        div()
+            .absolute()
+            .left(px(0.0))
+            .bottom(px(0.0))
+            .right(px(10.0))
+            .h(px(10.0))
+            .child(bar)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    let v = this.doc_mut(id);
+                    let view_w = v.view_w.get().max(1.0);
+                    let content = v.content_w.max(1.0);
+                    if content <= view_w + 0.5 {
+                        return;
+                    }
+                    let bar_w = (view_w - 10.0).max(1.0);
+                    let track_w = (bar_w - 8.0).max(1.0);
+                    let thumb_w = f32::max(30.0, track_w * view_w / content);
+                    let maxs = (content - view_w).max(0.0);
+                    let thumb_left = 4.0
+                        + if maxs <= 0.0 {
+                            0.0
+                        } else {
+                            (track_w - thumb_w) * (v.hscroll / maxs)
+                        };
+                    let pos = f32::from(ev.position.x);
+                    if pos >= thumb_left && pos < thumb_left + thumb_w {
+                        v.hdragging = true;
+                        v.hdrag_off = pos - thumb_left;
+                    } else {
+                        let page = view_w.max(1.0);
+                        let next = if pos < thumb_left {
+                            v.hscroll - page
+                        } else {
+                            v.hscroll + page
+                        };
+                        v.hscroll = next.clamp(0.0, maxs);
+                    }
+                    cx.notify();
+                }),
+            )
+    }
+
 
     #[allow(clippy::too_many_arguments)]
     fn scrollbar_overlay(

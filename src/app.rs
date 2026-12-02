@@ -80,10 +80,15 @@ pub struct DocLine {
 pub struct DocView {
     pub lines: Vec<DocLine>,
     pub scroll: f32,
+    pub hscroll: f32,
     pub hot: bool,
     pub dragging: bool,
     pub drag_off: f32,
+    pub hdragging: bool,
+    pub hdrag_off: f32,
     pub view_h: Rc<Cell<f32>>,
+    pub view_w: Rc<Cell<f32>>,
+    pub content_w: f32,
     pub empty: Option<String>,
 }
 
@@ -92,10 +97,15 @@ impl Default for DocView {
         Self {
             lines: vec![],
             scroll: 0.0,
+            hscroll: 0.0,
             hot: false,
             dragging: false,
             drag_off: 0.0,
+            hdragging: false,
+            hdrag_off: 0.0,
             view_h: Rc::new(Cell::new(0.0)),
+            view_w: Rc::new(Cell::new(0.0)),
+            content_w: 0.0,
             empty: None,
         }
     }
@@ -112,6 +122,8 @@ impl DocView {
         self.lines = vec![DocLine { text: text.into(), color, bg: None }];
         self.empty = None;
         self.scroll = 0.0;
+        self.hscroll = 0.0;
+        self.recalc_width();
     }
 
     pub fn set_diff(&mut self, text: &str) {
@@ -126,6 +138,8 @@ impl DocView {
             .collect();
         self.empty = None;
         self.scroll = 0.0;
+        self.hscroll = 0.0;
+        self.recalc_width();
     }
 
     pub fn set_conflict_preview(&mut self, text: &str) {
@@ -143,6 +157,17 @@ impl DocView {
             })
             .collect();
         self.scroll = 0.0;
+        self.hscroll = 0.0;
+        self.recalc_width();
+    }
+
+    fn recalc_width(&mut self) {
+        let widest = self
+            .lines
+            .iter()
+            .map(|line| doc_line_width(&line.text))
+            .fold(0.0, f32::max);
+        self.content_w = widest + 28.0;
     }
 
     pub fn content_h(&self) -> f32 {
@@ -152,6 +177,22 @@ impl DocView {
     pub fn max_scroll(&self) -> f32 {
         (self.content_h() - self.view_h.get()).max(0.0)
     }
+
+    pub fn max_hscroll(&self) -> f32 {
+        (self.content_w - self.view_w.get()).max(0.0)
+    }
+}
+
+/// Approximate advance of one monospace character at [`RTF_BODY`].
+pub const MONO_ADVANCE: f32 = 8.0;
+
+/// Pixel width of a document line, expanding tabs to four columns.
+pub fn doc_line_width(text: &str) -> f32 {
+    let cols: usize = text
+        .chars()
+        .map(|c| if c == '\t' { 4 } else { 1 })
+        .sum();
+    cols as f32 * MONO_ADVANCE
 }
 
 pub const ROW_H: f32 = 17.0;

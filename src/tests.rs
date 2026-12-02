@@ -10,6 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::conflict::{self, ConflictDoc, EncodingKind, LineKind};
 use crate::branches::{self, BranchSort};
+use crate::app::{doc_line_width, DocView};
 use crate::console::Console;
 use crate::diff::{self, DiffKind};
 use crate::git::{self, BranchInfo, ChangeItem, GitClient, RepoStatus};
@@ -832,4 +833,22 @@ fn user_branch_matches_email_then_name() {
     let no_email = sample_branch("mine", "Sorrry", "", 1, "");
     assert!(branches::is_user_branch(&no_email, "sorrry", ""));
     assert!(!branches::is_user_branch(&no_email, "someone", ""));
+}
+
+#[test]
+fn doc_view_tracks_horizontal_extent() {
+    assert_eq!(doc_line_width("abc"), 24.0);
+    assert_eq!(doc_line_width("a\tb"), 48.0);
+
+    let mut view = DocView::default();
+    let long = format!("+{}", "x".repeat(200));
+    view.set_diff(&format!("+short\n{long}"));
+    assert!(view.content_w >= 200.0 * 8.0);
+
+    view.view_w.set(400.0);
+    assert!(view.max_hscroll() > 0.0);
+
+    view.hscroll = 123.0;
+    view.set_diff("+short");
+    assert_eq!(view.hscroll, 0.0, "new diffs start at the left edge");
 }

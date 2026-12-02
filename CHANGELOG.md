@@ -25,6 +25,9 @@ All notable changes to EchoGit2 are documented here. Versions follow
 - Menu items now run their action reliably. The full-screen dismiss layer
   received the mouse-down before the item's mouse-up handler, so menus closed
   without doing anything.
+- Diff and commit-detail panes now scroll horizontally when a line is wider
+  than the pane. Drag the scrollbar at the bottom, Shift+wheel, or use a
+  trackpad's horizontal gesture; long lines are no longer cut off.
 
 ## [1.2.2] - 2026-12-02
 

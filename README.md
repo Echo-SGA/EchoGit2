@@ -20,6 +20,8 @@ in the repository's git history.
 - Staged and unstaged changes in two clearly separated groups with coloured
   status badges (`M`, `A`, `D`, `R`, `U`, `?`).
 - Coloured diff view for staged, unstaged and untracked files.
+- Long diff lines scroll horizontally with the bottom scrollbar, Shift+wheel or
+  a trackpad's horizontal gesture.
 - Stage, unstage, stage all, discard changes and delete untracked files (with
   confirmation).
 - Rename detection and conflict markers.
