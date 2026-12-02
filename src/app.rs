@@ -178,6 +178,7 @@ impl ListState {
 #[derive(Clone, Debug, PartialEq)]
 pub enum MenuAction {
     NewBranch,
+    BranchInspector,
     Fetch,
     Checkout(String),
     Stage,
@@ -935,6 +936,7 @@ impl EchoApp {
         let cur = self.status.as_ref().map(|s| s.branch.clone()).unwrap_or_default();
         let mut menu = Menu::new(x, y)
             .item("New branch\u{2026}", MenuAction::NewBranch)
+            .item("Branch inspector\u{2026}", MenuAction::BranchInspector)
             .item("Fetch all", MenuAction::Fetch)
             .separator();
         for b in &self.branches {
@@ -1599,6 +1601,44 @@ impl EchoApp {
         let main = cx.weak_entity();
         let _ = cx.open_window(options, move |window, cx| {
             let view = cx.new(|cx| crate::help::HelpView::new(lang.clone(), Some(main.clone()), window, cx));
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        });
+    }
+
+    pub fn open_branch_inspector(&mut self, cx: &mut Context<Self>) {
+        let Some(repo) = self.repo.clone() else { return };
+        let current = self
+            .status
+            .as_ref()
+            .map(|s| s.branch.clone())
+            .unwrap_or_default();
+        let git = GitClient::new(repo.clone());
+        let weak = cx.weak_entity();
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(px(760.0), px(640.0)),
+                cx,
+            ))),
+            window_min_size: Some(size(px(560.0), px(400.0))),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Branch inspector".into()),
+                appears_transparent: false,
+                traffic_light_position: None,
+            }),
+            ..Default::default()
+        };
+        let _ = cx.open_window(options, move |window, cx| {
+            let view = cx.new(|cx| {
+                crate::branches::BranchInspector::new(
+                    git.clone(),
+                    repo.clone(),
+                    current.clone(),
+                    Some(weak.clone()),
+                    window,
+                    cx,
+                )
+            });
             cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
         });
     }

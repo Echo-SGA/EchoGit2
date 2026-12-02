@@ -105,6 +105,22 @@ pub struct CommitInfo {
     pub subject: String,
 }
 
+/// One entry of the branch inspector: a local or remote branch plus the
+/// metadata of its tip commit.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BranchInfo {
+    pub name: String,
+    pub full: String,
+    pub short_hash: String,
+    pub author: String,
+    pub email: String,
+    pub timestamp: i64,
+    pub when: String,
+    pub subject: String,
+    pub is_remote: bool,
+    pub is_current: bool,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct GitClient {
     pub repo_path: String,
@@ -470,6 +486,23 @@ impl GitClient {
         list
     }
 
+    /// Local and remote branches with tip-commit details, for the branch inspector.
+    pub fn get_branch_details(&self, current: &str) -> Vec<BranchInfo> {
+        let format = "--format=%(refname:short)%00%(refname)%00%(objectname:short)%00%(authorname)%00%(authoremail)%00%(committerdate:unix)%00%(committerdate:relative)%00%(subject)%00%(symref)";
+        let r = self.run_args(&["for-each-ref", format, "refs/heads", "refs/remotes"]);
+        if !r.ok() {
+            return Vec::new();
+        }
+        parse_branches(&r.out, current)
+    }
+
+    /// The configured author identity, used to mark the user's own branches.
+    pub fn user_identity(&self) -> (String, String) {
+        let name = self.run("config user.name").out.trim().to_string();
+        let email = self.run("config user.email").out.trim().to_string();
+        (name, email)
+    }
+
     pub fn diff_worktree(&self, path: &str) -> String {
         self.run(&format!("diff --no-color --no-ext-diff -- {}", quote(path))).out
     }
@@ -590,6 +623,47 @@ impl GitClient {
         }
         self.run(&format!("checkout -- {}", quote(&item.path)))
     }
+}
+
+/// Parse the NUL-separated `for-each-ref` output used by [`GitClient::get_branch_details`].
+pub fn parse_branches(output: &str, current: &str) -> Vec<BranchInfo> {
+    let mut list = Vec::new();
+    for line in output.replace('\r', "").split('\n') {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let fields: Vec<&str> = line.split('\0').collect();
+        if fields.len() < 9 {
+            continue;
+        }
+        // Skip symbolic refs such as refs/remotes/origin/HEAD.
+        if !fields[8].trim().is_empty() {
+            continue;
+        }
+        let name = fields[0].trim().to_string();
+        let full = fields[1].trim().to_string();
+        if name.is_empty() || full.is_empty() {
+            continue;
+        }
+        let is_remote = full.starts_with("refs/remotes/");
+        let email = fields[4]
+            .trim()
+            .trim_matches(|c| c == '<' || c == '>')
+            .to_string();
+        list.push(BranchInfo {
+            is_current: !is_remote && !current.is_empty() && name == current,
+            name,
+            full,
+            short_hash: fields[2].trim().to_string(),
+            author: fields[3].trim().to_string(),
+            email,
+            timestamp: fields[5].trim().parse().unwrap_or(0),
+            when: fields[6].trim().to_string(),
+            subject: fields[7].trim().to_string(),
+            is_remote,
+        });
+    }
+    list
 }
 
 fn split_n(s: &str, sep: char, count: usize) -> Vec<&str> {

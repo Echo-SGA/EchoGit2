@@ -9,9 +9,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::conflict::{self, ConflictDoc, EncodingKind, LineKind};
+use crate::branches::{self, BranchSort};
 use crate::console::Console;
 use crate::diff::{self, DiffKind};
-use crate::git::{self, ChangeItem, GitClient, RepoStatus};
+use crate::git::{self, BranchInfo, ChangeItem, GitClient, RepoStatus};
 use crate::help::{self, Style, Visual};
 use crate::settings;
 use crate::suggest;
@@ -616,4 +617,87 @@ fn git_log_reports_relative_date_and_author() {
     assert_eq!(entry.author, "EchoGit Test");
     assert!(!entry.when.is_empty());
     assert_eq!(entry.subject, "second");
+}
+
+// ---------------------------------------------------------------- branch inspector
+
+fn sample_branch(name: &str, author: &str, email: &str, ts: i64, subject: &str) -> BranchInfo {
+    BranchInfo {
+        name: name.into(),
+        author: author.into(),
+        email: email.into(),
+        timestamp: ts,
+        subject: subject.into(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn parse_branches_marks_current_and_skips_symrefs() {
+    let out = concat!(
+        "main\0refs/heads/main\0aaa1111\0Alice\0<alice@example.com>\01700000000\03 days ago\0initial\0\n",
+        "origin/HEAD\0refs/remotes/origin/HEAD\0bbb2222\0Bob\0<bob@example.com>\01600000000\02 weeks ago\0remote head\0refs/remotes/origin/main\n",
+        "origin/feature\0refs/remotes/origin/feature\0ccc3333\0Bob\0<bob@example.com>\01500000000\0last week\0work in progress\0\n",
+    );
+    let list = git::parse_branches(out, "main");
+    assert_eq!(list.len(), 2, "symbolic remote HEAD must be skipped");
+    assert_eq!(list[0].name, "main");
+    assert!(list[0].is_current);
+    assert!(!list[0].is_remote);
+    assert_eq!(list[0].email, "alice@example.com");
+    assert_eq!(list[0].timestamp, 1_700_000_000);
+    assert_eq!(list[1].name, "origin/feature");
+    assert!(list[1].is_remote);
+    assert!(!list[1].is_current);
+}
+
+#[test]
+fn branch_filter_matches_name_author_and_subject() {
+    let list = vec![
+        sample_branch("main", "Alice", "alice@x", 300, "release prep"),
+        sample_branch("feature/login", "Bob", "bob@x", 100, "add login form"),
+        sample_branch("fix/crash", "Carol", "carol@x", 200, "repair crash"),
+    ];
+    let names = |q: &str| {
+        branches::filtered_indices(&list, q, BranchSort::Name, false)
+            .into_iter()
+            .map(|i| list[i].name.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(""), vec!["feature/login", "fix/crash", "main"]);
+    assert_eq!(names("LOGIN"), vec!["feature/login"]);
+    assert_eq!(names("carol"), vec!["fix/crash"]);
+    assert_eq!(names("release"), vec!["main"]);
+    assert!(names("nothing").is_empty());
+}
+
+#[test]
+fn branch_sort_orders_by_update_author_and_name() {
+    let list = vec![
+        sample_branch("main", "Alice", "alice@x", 300, "a"),
+        sample_branch("feature/login", "Bob", "bob@x", 100, "b"),
+        sample_branch("fix/crash", "Carol", "carol@x", 200, "c"),
+    ];
+    let order = |sort: BranchSort, desc: bool| {
+        branches::filtered_indices(&list, "", sort, desc)
+            .into_iter()
+            .map(|i| list[i].name.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(order(BranchSort::Updated, true), vec!["main", "fix/crash", "feature/login"]);
+    assert_eq!(order(BranchSort::Updated, false), vec!["feature/login", "fix/crash", "main"]);
+    assert_eq!(order(BranchSort::Author, false), vec!["main", "feature/login", "fix/crash"]);
+    assert_eq!(order(BranchSort::Author, true), vec!["fix/crash", "feature/login", "main"]);
+    assert_eq!(order(BranchSort::Name, false), vec!["feature/login", "fix/crash", "main"]);
+}
+
+#[test]
+fn user_branch_matches_email_then_name() {
+    let by_email = sample_branch("mine", "Someone Else", "Me@Example.com", 1, "");
+    assert!(branches::is_user_branch(&by_email, "me", "me@example.com"));
+    assert!(!branches::is_user_branch(&by_email, "me", "other@example.com"));
+
+    let no_email = sample_branch("mine", "Sorrry", "", 1, "");
+    assert!(branches::is_user_branch(&no_email, "sorrry", ""));
+    assert!(!branches::is_user_branch(&no_email, "someone", ""));
 }

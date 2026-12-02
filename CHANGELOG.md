@@ -3,6 +3,22 @@
 All notable changes to EchoGit2 are documented here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **Branch inspector** window, opened from the branch selector. It lists every
+  local and remote branch with its tip author, relative update time and
+  subject, supports searching by name, author or subject, sorts by last
+  update, author or name, and highlights branches authored by you. Double-click
+  or press Enter to switch, Esc to close.
+
+### Fixed
+
+- Menu items now run their action reliably. The full-screen dismiss layer
+  received the mouse-down before the item's mouse-up handler, so menus closed
+  without doing anything.
+
 ## [1.2.2] - 2026-12-02
 
 ### Added

@@ -1885,7 +1885,13 @@ impl EchoApp {
             .py(px(5.0))
             .px(px(3.0))
             .flex()
-            .flex_col();
+            .flex_col()
+            // Keep clicks inside the menu from reaching the full-screen
+            // dismiss layer, which would close the menu on mouse-down before
+            // the item's mouse-up handler can run its action.
+            .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| {
+                cx.stop_propagation();
+            }));
         for (mi, item) in menu.items.clone().into_iter().enumerate() {
             if item.separator {
                 box_el = box_el.child(
@@ -1953,6 +1959,7 @@ impl EchoApp {
     pub fn run_menu_action(&mut self, action: MenuAction, cx: &mut Context<Self>) {
         match action {
             MenuAction::NewBranch => self.new_branch(cx),
+            MenuAction::BranchInspector => self.open_branch_inspector(cx),
             MenuAction::Fetch => {
                 self.run_console_command("git fetch --progress".into(), Some("Fetch complete".into()), cx)
             }

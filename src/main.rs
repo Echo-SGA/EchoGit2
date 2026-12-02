@@ -1,6 +1,7 @@
 ﻿#![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod app;
+mod branches;
 mod conflict;
 mod console;
 mod diff;
