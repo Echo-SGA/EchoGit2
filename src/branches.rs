@@ -257,6 +257,8 @@ pub struct BranchInspector {
     authors: Vec<AuthorEntry>,
     /// Cached count of branches authored by the configured identity.
     mine: usize,
+    /// A background refresh is in flight; keep the old list visible meanwhile.
+    loading: bool,
     my_name: String,
     my_email: String,
     my_key: String,
@@ -299,6 +301,7 @@ impl BranchInspector {
             rows: Vec::new(),
             authors: Vec::new(),
             mine: 0,
+            loading: false,
             my_name,
             my_email,
             my_key,
@@ -347,13 +350,31 @@ impl BranchInspector {
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
-        let current = self.git.current_branch();
-        self.branches = self.git.get_branch_details(&current);
-        self.selected = 0;
-        self.scroll = 0.0;
-        self.recompute_authors();
-        self.recompute_rows();
+        if self.loading {
+            return;
+        }
+        self.loading = true;
         cx.notify();
+        let git = self.git.clone();
+        cx.spawn(async move |this, cx| {
+            let branches = cx
+                .background_executor()
+                .spawn(async move {
+                    let current = git.current_branch();
+                    git.get_branch_details(&current)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.branches = branches;
+                this.selected = 0;
+                this.scroll = 0.0;
+                this.loading = false;
+                this.recompute_authors();
+                this.recompute_rows();
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn mine_count(&self) -> usize {
@@ -560,18 +581,28 @@ impl BranchInspector {
             .child(self.sort_button(BranchSort::Author, "branch-sort-author", cx))
             .child(self.sort_button(BranchSort::Name, "branch-sort-name", cx))
             .child(div().flex_1())
+            .child(
+                div()
+                    .w(px(18.0))
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .when(self.loading, |d| d.child(loading_dots(3.0, ACCENT))),
+            )
             .child(self.author_button(cx))
             .child(
                 div()
                     .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                        this.reload(cx);
+                        if !this.loading {
+                            this.reload(cx);
+                        }
                     }))
                     .child(button(
                         "branch-refresh",
                         "\u{21bb}",
                         BtnKind::Subtle,
                         true,
-                        true,
+                        !self.loading,
                         Some(28.0),
                     )),
             )

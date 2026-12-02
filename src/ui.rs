@@ -672,6 +672,70 @@ pub fn mono(text: impl Into<SharedString>, size: Pixels, color: u32) -> Div {
         .child(text.into())
 }
 
+/// Three dots whose brightness breathes together as a compact loader.
+///
+/// One animation drives the whole group so a busy refresh does not schedule a
+/// separate render wake for every dot. GPUI automatically falls back to a
+/// static frame when the OS asks for reduced motion.
+pub fn loading_dots(size: f32, color: u32) -> impl IntoElement {
+    let mut row = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .flex_none()
+        .gap(px(size * 0.65));
+    for _ in 0..3 {
+        row = row.child(
+            div()
+                .w(px(size))
+                .h(px(size))
+                .rounded(px(size / 2.0))
+                .bg(rgb(color)),
+        );
+    }
+    row.with_animation(
+        "loading-dots",
+        Animation::new(Duration::from_millis(1_000))
+            .repeat()
+            .with_max_fps(30.0),
+        |el, t| {
+            let wave = (t * std::f32::consts::TAU).sin() * 0.5 + 0.5;
+            el.opacity(0.3 + 0.7 * wave)
+        },
+    )
+}
+
+/// A thin indeterminate sweep along the bottom edge of the top bar.
+pub fn top_progress(width: f32, color: u32) -> Div {
+    let segment = (width * 0.18).clamp(90.0, 220.0);
+    let travel = width + segment;
+    div()
+        .absolute()
+        .left(px(0.0))
+        .bottom(px(0.0))
+        .w(px(width))
+        .h(px(2.0))
+        .bg(hsla_of(color, 0.14))
+        .overflow_hidden()
+        .child(
+            div()
+                .absolute()
+                .top(px(0.0))
+                .h(px(2.0))
+                .w(px(segment))
+                .rounded(px(1.0))
+                .bg(rgb(color))
+                .with_animation(
+                    "top-progress",
+                    Animation::new(Duration::from_millis(1_250))
+                        .repeat()
+                        .with_max_fps(30.0)
+                        .with_easing(ease_in_out),
+                    move |el, t| el.left(px(-segment + travel * t)),
+                ),
+        )
+}
+
 /// Records its painted height into `cell` so scroll clamps can use the real viewport.
 pub fn measure(cell: std::rc::Rc<std::cell::Cell<f32>>) -> impl IntoElement {
     use std::cell::Cell;

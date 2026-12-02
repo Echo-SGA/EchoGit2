@@ -170,6 +170,9 @@ impl EchoApp {
                         .w(px(bw)),
                 ),
         );
+        if busy {
+            bar = bar.child(top_progress(w, ACCENT));
+        }
         let _ = window;
         bar
     }
@@ -1386,6 +1389,7 @@ impl EchoApp {
 
     pub fn status_bar(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> Div {
         let left = self.status_text.clone();
+        let busy = self.busy;
         let (right, color) = match &self.toast {
             Some((text, err, _)) => (text.clone(), if *err { RED } else { GREEN }),
             None => match &self.working_text {
@@ -1430,7 +1434,22 @@ impl EchoApp {
                     .text_color(rgb(color))
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .child(right),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap(px(7.0))
+                            .child(
+                                div()
+                                    .w(px(18.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_end()
+                                    .when(busy, |d| d.child(loading_dots(3.5, ACCENT))),
+                            )
+                            .child(right),
+                    ),
             )
     }
 

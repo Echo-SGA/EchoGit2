@@ -561,6 +561,7 @@ impl EchoApp {
         self.diff = DocView::message("Select a changed file to view its diff.", MUTED);
         self.commit_diff = DocView::message("Select a commit to see its details.", MUTED);
         self.split = -1.0;
+        self.set_working(true, Some("Loading repository\u{2026}".into()), cx);
         self.refresh_all(false, cx);
         cx.notify();
     }
@@ -908,7 +909,6 @@ impl EchoApp {
         cx.spawn(async move |this, cx| {
             let r = cx.background_executor().spawn(async move { git.run(&args2) }).await;
             let _ = this.update(cx, |this, cx| {
-                this.set_working(false, None, cx);
                 if !r.ok() {
                     this.console.note(&r.text(), true);
                     let first = args3.split(' ').next().unwrap_or(&args).to_string();
@@ -947,7 +947,6 @@ impl EchoApp {
         cx.spawn(async move |this, cx| {
             let r = cx.background_executor().spawn(async move { git.unstage(&path) }).await;
             let _ = this.update(cx, |this, cx| {
-                this.set_working(false, None, cx);
                 if !r.ok() {
                     this.console.note(&r.text(), true);
                     this.show_error("Git error", "Could not unstage this file.", Some(r.text()), cx);
@@ -1006,7 +1005,6 @@ impl EchoApp {
         cx.spawn(async move |this, cx| {
             let r = cx.background_executor().spawn(async move { git.discard(&item) }).await;
             let _ = this.update(cx, |this, cx| {
-                this.set_working(false, None, cx);
                 if !r.ok() {
                     this.console.note(&r.text(), true);
                     this.show_error("Could not discard", "The file could not be restored.", Some(r.text()), cx);
@@ -1050,8 +1048,8 @@ impl EchoApp {
                 .spawn(async move { git.run_full(&args, 120_000, stdin.as_deref()) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.set_working(false, None, cx);
                 if !r.ok() {
+                    this.set_working(false, None, cx);
                     this.console.note(&r.text(), true);
                     let text = r.text();
                     if text.to_lowercase().contains("nothing to commit") {
@@ -1246,7 +1244,6 @@ impl EchoApp {
             self.console.write_line(&format!("\u{2713} done   ({secs:.1}s)"), DONE_GREEN);
         }
         self.console.scroll = f32::MAX;
-        self.set_working(false, None, cx);
         if code == 0 {
             if let Some(ok) = self.console_finished_toast.clone() {
                 self.toast(ok, false, cx);
@@ -1254,7 +1251,11 @@ impl EchoApp {
         }
         self.console_finished_toast = None;
         if self.repo.is_some() {
+            // refresh_all clears the busy state when it finishes, so the
+            // loading indicator stays alive through the follow-up refresh.
             self.refresh_all(false, cx);
+        } else {
+            self.set_working(false, None, cx);
         }
         cx.notify();
     }
