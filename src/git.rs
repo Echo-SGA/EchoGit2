@@ -246,6 +246,14 @@ impl GitClient {
     }
 }
 
+/// Decode captured process output, avoiding a copy when it is valid UTF-8.
+fn bytes_to_string(buf: Vec<u8>) -> String {
+    match String::from_utf8(buf) {
+        Ok(text) => text,
+        Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
+    }
+}
+
 pub fn run_command(mut cmd: Command, timeout_ms: u64, stdin: Option<&str>) -> GitResult {
     let mut child = match cmd.spawn() {
         Ok(c) => c,
@@ -270,7 +278,7 @@ pub fn run_command(mut cmd: Command, timeout_ms: u64, stdin: Option<&str>) -> Gi
             use std::io::Read;
             let mut buf = Vec::new();
             let _ = so.read_to_end(&mut buf);
-            let _ = out_tx.send(String::from_utf8_lossy(&buf).into_owned());
+            let _ = out_tx.send(bytes_to_string(buf));
         });
     } else {
         let _ = out_tx.send(String::new());
@@ -280,7 +288,7 @@ pub fn run_command(mut cmd: Command, timeout_ms: u64, stdin: Option<&str>) -> Gi
             use std::io::Read;
             let mut buf = Vec::new();
             let _ = se.read_to_end(&mut buf);
-            let _ = err_tx.send(String::from_utf8_lossy(&buf).into_owned());
+            let _ = err_tx.send(bytes_to_string(buf));
         });
     } else {
         let _ = err_tx.send(String::new());
@@ -448,16 +456,18 @@ impl GitClient {
             if line.is_empty() {
                 continue;
             }
-            let f: Vec<&str> = line.split('\x1f').collect();
-            if f.len() < 5 {
+            let mut f = line.splitn(5, '\x1f');
+            let (Some(hash), Some(short), Some(author), Some(when), Some(subject)) =
+                (f.next(), f.next(), f.next(), f.next(), f.next())
+            else {
                 continue;
-            }
+            };
             list.push(CommitInfo {
-                hash: f[0].to_string(),
-                short: f[1].to_string(),
-                author: f[2].to_string(),
-                when: f[3].to_string(),
-                subject: f[4].to_string(),
+                hash: hash.to_string(),
+                short: short.to_string(),
+                author: author.to_string(),
+                when: when.to_string(),
+                subject: subject.to_string(),
             });
         }
         list
@@ -639,21 +649,42 @@ pub fn parse_branches(output: &str, current: &str) -> Vec<BranchInfo> {
         if line.trim().is_empty() {
             continue;
         }
-        let fields: Vec<&str> = line.split('\0').collect();
-        if fields.len() < 9 {
+        let mut fields = line.splitn(9, '\0');
+        let (
+            Some(name),
+            Some(full),
+            Some(short_hash),
+            Some(author),
+            Some(email),
+            Some(timestamp),
+            Some(when),
+            Some(subject),
+            Some(symref),
+        ) = (
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+        )
+        else {
             continue;
-        }
+        };
         // Skip symbolic refs such as refs/remotes/origin/HEAD.
-        if !fields[8].trim().is_empty() {
+        if !symref.trim().is_empty() {
             continue;
         }
-        let name = fields[0].trim().to_string();
-        let full = fields[1].trim().to_string();
+        let name = name.trim().to_string();
+        let full = full.trim().to_string();
         if name.is_empty() || full.is_empty() {
             continue;
         }
         let is_remote = full.starts_with("refs/remotes/");
-        let email = fields[4]
+        let email = email
             .trim()
             .trim_matches(|c| c == '<' || c == '>')
             .to_string();
@@ -661,12 +692,12 @@ pub fn parse_branches(output: &str, current: &str) -> Vec<BranchInfo> {
             is_current: !is_remote && !current.is_empty() && name == current,
             name,
             full,
-            short_hash: fields[2].trim().to_string(),
-            author: fields[3].trim().to_string(),
+            short_hash: short_hash.trim().to_string(),
+            author: author.trim().to_string(),
             email,
-            timestamp: fields[5].trim().parse().unwrap_or(0),
-            when: fields[6].trim().to_string(),
-            subject: fields[7].trim().to_string(),
+            timestamp: timestamp.trim().parse().unwrap_or(0),
+            when: when.trim().to_string(),
+            subject: subject.trim().to_string(),
             is_remote,
         });
     }
