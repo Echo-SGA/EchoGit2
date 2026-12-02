@@ -1,9 +1,94 @@
 ﻿//! Hand-drawn widgets that reproduce `src/Controls.cs` on top of GPUI primitives.
 
+use std::time::Duration;
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::theme::*;
+
+// ---------------------------------------------------------------- tooltips
+
+/// Minimum rest time before a tooltip appears. Long enough that clicking around
+/// does not flash tooltips, short enough to feel responsive.
+const TOOLTIP_DELAY: Duration = Duration::from_millis(700);
+
+struct TooltipView {
+    text: SharedString,
+}
+
+impl Render for TooltipView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(8.0))
+            .py(px(4.0))
+            .rounded(px(4.0))
+            .bg(rgb(SURFACE3))
+            .border_1()
+            .border_color(rgb(BORDER))
+            .text_size(UI_SMALL)
+            .text_color(rgb(TEXT))
+            .whitespace_nowrap()
+            .child(self.text.clone())
+    }
+}
+
+fn tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let text: SharedString = text.into();
+    move |_window, cx| {
+        let text = text.clone();
+        cx.new(|_| TooltipView { text }).into()
+    }
+}
+
+/// Human-readable tooltip for a button or checkbox, keyed by its stable element id.
+fn control_tip(id: &ElementId, label: &SharedString) -> SharedString {
+    let name = match id {
+        ElementId::Name(name) => name.as_ref(),
+        ElementId::NamedInteger(name, _) => name.as_ref(),
+        _ => return label.clone(),
+    };
+    let text = match name {
+        "btn-open-repo" => "Open a repository",
+        "btn-help" => "Open the guide (F1)",
+        "btn-push" => "Push to the remote",
+        "btn-pull" => "Pull from the remote",
+        "btn-fetch" => "Fetch from the remote",
+        "btn-branch" => "Switch or create a branch",
+        "btn-stage-all" => "Stage all changes",
+        "btn-refresh" => "Refresh (F5)",
+        "btn-commit" => "Commit staged changes (Ctrl+Enter)",
+        "btn-resolve" => "Open the conflict resolver",
+        "btn-discard" => "Restore the selected file, or delete it if untracked",
+        "btn-unstage" => "Unstage the selected file",
+        "btn-stage" => "Stage the selected file",
+        "btn-stop" => "Stop the running command (Ctrl+C)",
+        "btn-clear" => "Clear the console",
+        "btn-open-repository" => "Choose a repository folder",
+        "btn-modal-cancel" | "btn-resolve-cancel" | "btn-resolve-modal-cancel" => "Cancel",
+        "help-lang-en" => "Show the guide in English",
+        "help-lang-ru" => "Показать руководство на русском",
+        "help-prev" => "Previous chapter",
+        "help-next" => "Next chapter",
+        "help-close" => "Close the guide",
+        "btn-current" => "Accept the current side",
+        "btn-incoming" => "Accept the incoming side",
+        "btn-keep-both" => "Keep both sides",
+        "btn-keep-deleted" => "Keep the file deleted",
+        "btn-prev" => "Previous conflict",
+        "btn-next" => "Next conflict",
+        "btn-more" => "More conflict actions",
+        "btn-conflicts" => "Jump to a conflict",
+        "btn-save" => "Save and mark resolved (Ctrl+S)",
+        "btn-quick" => return format!("Run the git {label} command").into(),
+        "chk-amend" => {
+            "Add these changes to the previous commit instead of making a new one"
+        }
+        "chk-stage-after" => "Stage the file automatically after saving",
+        _ => return label.clone(),
+    };
+    text.into()
+}
 
 // ---------------------------------------------------------------- buttons
 
@@ -55,6 +140,8 @@ pub fn button(
     height: Option<f32>,
 ) -> Stateful<Div> {
     let label: SharedString = label.into();
+    let id: ElementId = id.into();
+    let tip = control_tip(&id, &label);
     let (fill, border, txt) = kind_colors(kind, false, false);
     let (hover_fill, hover_border, hover_txt) = kind_colors(kind, true, false);
     let (down_fill, down_border, down_txt) = kind_colors(kind, true, true);
@@ -100,6 +187,8 @@ pub fn button(
         })
         .child(label)
         .id(id)
+        .tooltip(move |window, cx| tooltip(tip.clone())(window, cx))
+        .tooltip_show_delay(TOOLTIP_DELAY)
 }
 
 pub fn hsla_of(color: u32, alpha: f32) -> Hsla {
@@ -150,6 +239,8 @@ pub fn checkbox(
     enabled: bool,
 ) -> Stateful<Div> {
     let label: SharedString = label.into();
+    let id: ElementId = id.into();
+    let tip = control_tip(&id, &label);
     let (fill, stroke) = if checked {
         (ACCENT, ACCENT)
     } else {
@@ -197,6 +288,8 @@ pub fn checkbox(
         .child(box_el)
         .child(label)
         .id(id)
+        .tooltip(move |window, cx| tooltip(tip.clone())(window, cx))
+        .tooltip_show_delay(TOOLTIP_DELAY)
 }
 
 // ---------------------------------------------------------------- scrollbar
