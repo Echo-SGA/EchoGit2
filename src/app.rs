@@ -15,6 +15,10 @@ use crate::settings::{self, Settings};
 use crate::theme::*;
 use crate::ui::*;
 
+// Tab is consumed by gpui-base's Root focus traversal before key listeners run,
+// so the console completion is registered as an action in a deeper key context.
+gpui_kit::actions!([CompleteSuggestion]);
+
 // ---------------------------------------------------------------- models
 
 #[derive(Clone, Debug)]
@@ -1479,6 +1483,26 @@ impl EchoApp {
         }
         self.console.suggestions = crate::suggest::matches(&self.console.input.text, 8);
         self.console.suggestion = if self.console.suggestions.is_empty() { None } else { Some(0) };
+    }
+
+    /// Accept the highlighted console suggestion (bound to Tab in the main window).
+    pub fn complete_suggestion(&mut self, cx: &mut Context<Self>) {
+        if self.focus != Focus::Console || self.console.running {
+            return;
+        }
+        let Some(selected) = self.console.suggestion else {
+            self.update_suggestions();
+            cx.notify();
+            return;
+        };
+        let Some(pick) = self.console.suggestions.get(selected).cloned() else {
+            return;
+        };
+        self.console.input.set_text(pick);
+        self.console.suggestions.clear();
+        self.console.suggestion = None;
+        self.console.scroll = f32::MAX;
+        cx.notify();
     }
 
     pub fn edit_key(edit: &mut TextEdit, ks: &Keystroke, cx: &mut App) {

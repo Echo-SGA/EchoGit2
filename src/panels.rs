@@ -2121,6 +2121,10 @@ impl Render for EchoApp {
             .text_size(UI)
             .text_color(rgb(TEXT))
             .track_focus(&self.focus_handle)
+            .key_context("EchoGit")
+            .on_action(cx.listener(|this, _: &crate::app::CompleteSuggestion, _, cx| {
+                this.complete_suggestion(cx);
+            }))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 this.handle_key(ev, window, cx);
             }))

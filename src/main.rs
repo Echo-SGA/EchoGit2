@@ -25,6 +25,11 @@ fn main() {
 
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
+        cx.bind_keys([gpui_kit::KeyBinding::new(
+            "tab",
+            app::CompleteSuggestion,
+            Some("EchoGit"),
+        )]);
 
         let app_title = settings::title();
         let initial_size = size(px(1300.0), px(872.0));
