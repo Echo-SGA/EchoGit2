@@ -1385,7 +1385,7 @@ impl EchoApp {
     // ------------------------------------------------------------ status bar
 
     pub fn status_bar(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> Div {
-        let left = self.status_line();
+        let left = self.status_text.clone();
         let (right, color) = match &self.toast {
             Some((text, err, _)) => (text.clone(), if *err { RED } else { GREEN }),
             None => match &self.working_text {
@@ -1434,7 +1434,7 @@ impl EchoApp {
             )
     }
 
-    fn status_line(&self) -> String {
+    pub(crate) fn status_line(&self) -> String {
         let Some(st) = &self.status else {
             return String::new();
         };

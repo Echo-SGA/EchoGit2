@@ -340,6 +340,8 @@ pub struct EchoApp {
     pub toast: Option<(String, bool, u64)>,
     pub toast_seq: u64,
     pub default_status_right: String,
+    /// Cached status-bar summary; rebuilt only when the repository status changes.
+    pub status_text: String,
 
     pub change_rows: Vec<ChangeRow>,
     pub change_offsets: Vec<f32>,
@@ -406,6 +408,7 @@ impl EchoApp {
             toast: None,
             toast_seq: 0,
             default_status_right: String::new(),
+            status_text: String::new(),
             change_rows: Vec::new(),
             change_offsets: Vec::new(),
             changes: ListState::default(),
@@ -553,8 +556,6 @@ impl EchoApp {
         self.console.work_dir = root.clone();
         self.console.banner();
         self.head = None;
-        self.change_rows.clear();
-        self.change_offsets.clear();
         self.diff_key = None;
         self.sel_change = None;
         self.diff = DocView::message("Select a changed file to view its diff.", MUTED);
@@ -665,6 +666,7 @@ impl EchoApp {
                 }
                 let history_changed = log.is_some();
                 this.status = Some(st);
+                this.status_text = this.status_line();
                 this.head = head;
                 if let Some(log) = log {
                     this.commits = log;
