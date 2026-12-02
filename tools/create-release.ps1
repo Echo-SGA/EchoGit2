@@ -108,6 +108,17 @@ $whatsNew
     $rel = Invoke-RestMethod -Method Patch -Uri "https://api.github.com/repos/$repo/releases/$($rel.id)" `
         -Headers $headers -ContentType "application/json; charset=utf-8" -Body $patchBytes
 
+    # Make sure the release uses our version tag. GitHub occasionally falls back
+    # to an auto-generated "untagged-..." tag when a draft is published, so
+    # retarget explicitly instead of relying on the create response.
+    if ($rel.tag_name -ne $tag) {
+        $fixBody = @{ tag_name = $tag; target_commitish = "main" } | ConvertTo-Json
+        $rel = Invoke-RestMethod -Method Patch -Uri "https://api.github.com/repos/$repo/releases/$($rel.id)" `
+            -Headers $headers -ContentType "application/json; charset=utf-8" `
+            -Body ([Text.Encoding]::UTF8.GetBytes($fixBody))
+        Write-Output ("retargeted release to tag=" + $rel.tag_name)
+    }
+
     # --- attach the executable ----------------------------------------------
     $uploadBase = $rel.upload_url.Split('{')[0]
     if (-not $uploadBase) {
@@ -136,6 +147,13 @@ $whatsNew
         -Body ([Text.Encoding]::UTF8.GetBytes((@{ draft = $false } | ConvertTo-Json))) | Out-Null
 
     $check = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/latest" -Headers $headers
+    if ($check.tag_name -ne $tag) {
+        $fixBody = @{ tag_name = $tag; target_commitish = "main" } | ConvertTo-Json
+        Invoke-RestMethod -Method Patch -Uri "https://api.github.com/repos/$repo/releases/$($rel.id)" `
+            -Headers $headers -ContentType "application/json; charset=utf-8" `
+            -Body ([Text.Encoding]::UTF8.GetBytes($fixBody)) | Out-Null
+        $check = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/latest" -Headers $headers
+    }
     Write-Output ("published tag=" + $check.tag_name + " name=" + $check.name +
         " assets=" + $check.assets.Count + " url=" + $check.html_url)
     Write-Output ("download=" + $check.assets[0].browser_download_url)
