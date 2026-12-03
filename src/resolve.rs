@@ -86,7 +86,7 @@ impl ResolverView {
             hot: false,
             focus_handle: cx.focus_handle(),
             status_text: String::new(),
-            status_color: MUTED,
+            status_color: c_muted(),
             enc: 0,
             eol: if doc.line_end() == "\n" { 1 } else { 0 },
             stage_after: true,
@@ -121,13 +121,13 @@ impl ResolverView {
     fn update_status(&mut self) {
         if self.text_mode() {
             if self.doc.regions.is_empty() {
-                self.status_color = GREEN;
+                self.status_color = c_green();
                 self.status_text = format!(
                     "All conflicts resolved. Save writes the file{}",
                     if self.stage_after { " and stages it." } else { "." }
                 );
             } else {
-                self.status_color = MUTED;
+                self.status_color = c_muted();
                 let n = self.doc.regions.len();
                 self.status_text = format!(
                     "{n} {} left - pick a side, keep both, or edit the marked lines. Ctrl+S saves.",
@@ -135,7 +135,7 @@ impl ResolverView {
                 );
             }
         } else {
-            self.status_color = MUTED;
+            self.status_color = c_muted();
             self.status_text = "Pick which whole file version to keep. The result is staged automatically.".into();
         }
     }
@@ -255,7 +255,7 @@ impl ResolverView {
     fn keep_deleted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let r = self.git.remove_path(&self.path);
         if !r.ok() {
-            self.status_color = RED;
+            self.status_color = c_red();
             self.status_text = format!("git rm failed: {}", r.text());
             cx.notify();
             return;
@@ -266,14 +266,14 @@ impl ResolverView {
     fn take_whole_file(&mut self, ours: bool, window: &mut Window, cx: &mut Context<Self>) {
         let r = self.git.checkout_side(&self.path, ours);
         if !r.ok() {
-            self.status_color = RED;
+            self.status_color = c_red();
             self.status_text = format!("Git could not take that version: {}", r.text());
             cx.notify();
             return;
         }
         let s = self.git.stage(&self.path);
         if !s.ok() {
-            self.status_color = RED;
+            self.status_color = c_red();
             self.status_text = format!("File taken but staging failed: {}", s.text());
             cx.notify();
             return;
@@ -302,7 +302,7 @@ impl ResolverView {
         self.doc.parse();
         if !self.doc.regions.is_empty() {
             let n = self.doc.regions.len();
-            self.status_color = RED;
+            self.status_color = c_red();
             self.status_text = format!(
                 "There {} still {n} {} - resolve them (or edit the markers away) before saving.",
                 if n == 1 { "is" } else { "are" },
@@ -317,7 +317,7 @@ impl ResolverView {
         self.doc.set_encoding(&enc);
         self.doc.set_line_ending(if self.eol == 1 { "LF" } else { "CRLF" });
         if let Err(e) = self.doc.save() {
-            self.status_color = RED;
+            self.status_color = c_red();
             self.status_text = format!("Writing {} failed: {e}", self.doc.path_rel);
             cx.notify();
             return;
@@ -325,7 +325,7 @@ impl ResolverView {
         if self.stage_after {
             let s = self.git.stage(&self.path);
             if !s.ok() {
-                self.status_color = YELLOW;
+                self.status_color = c_yellow();
                 self.status_text = format!("Saved, but staging failed: {}", s.text());
             }
         }
@@ -368,11 +368,11 @@ impl Render for ResolverView {
         let title = format!("Resolve conflict - {}", self.doc.path_rel);
         let hint = self.side_hint();
         let counter = if self.doc.regions.is_empty() {
-            ("no conflicts left".to_string(), GREEN)
+            ("no conflicts left".to_string(), c_green())
         } else {
             (
                 format!("conflict {} of {}", self.current + 1, self.doc.regions.len()),
-                MUTED,
+                c_muted(),
             )
         };
         let text_mode = self.text_mode();
@@ -404,9 +404,9 @@ impl Render for ResolverView {
             .h(px(64.0))
             .w_full()
             .flex_none()
-            .bg(rgb(SURFACE))
+            .bg(rgb(c_surface()))
             .border_b_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(c_border()))
             .child(
                 div()
                     .absolute()
@@ -416,7 +416,7 @@ impl Render for ResolverView {
                     .h(px(24.0))
                     .font_family(MONO_FAMILY)
                     .text_size(MONO)
-                    .text_color(rgb(TEXT))
+                    .text_color(rgb(c_text()))
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
@@ -430,7 +430,7 @@ impl Render for ResolverView {
                     .w(px(1010.0))
                     .h(px(22.0))
                     .text_size(UI_SMALL)
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(c_muted()))
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
@@ -444,7 +444,7 @@ impl Render for ResolverView {
         let del_w = button_width(window, "Keep file deleted", false);
         let mut x = 14.0;
         let y = (46.0 - 30.0) / 2.0;
-        let mut tool = div().relative().h(px(46.0)).w_full().flex_none().bg(rgb(BG));
+        let mut tool = div().relative().h(px(46.0)).w_full().flex_none().bg(rgb(c_bg()));
         tool = tool.child(
             div()
                 .absolute()
@@ -484,7 +484,7 @@ impl Render for ResolverView {
                     button("btn-incoming", inc_label, BtnKind::Danger, false, inc_enabled, Some(30.0))
                         .w(px(inc_w))
                         .when(inc_enabled, |d| {
-                            d.bg(rgb(INCOMING_FILL)).border_1().border_color(rgb(RED)).text_color(rgb(INCOMING_TEXT))
+                            d.bg(rgb(c_incoming_fill())).border_1().border_color(rgb(c_red())).text_color(rgb(c_incoming_text()))
                         }),
                 ),
         );
@@ -625,7 +625,7 @@ impl Render for ResolverView {
             .w_full()
             .h(px(vh))
             .overflow_hidden()
-            .bg(rgb(SURFACE))
+            .bg(rgb(c_surface()))
             .on_mouse_down(MouseButton::Left, cx.listener(|this: &mut Self, ev: &MouseDownEvent, _, cx| {
                 let line = (((this.scroll + f32::from(ev.position.y) - 110.0) / ROW_H).floor().max(0.0)) as usize;
                 let mut idx = 0usize;
@@ -674,7 +674,7 @@ impl Render for ResolverView {
                     div()
                         .w(px(1.0))
                         .h(px(ROW_H))
-                        .bg(rgb(TEXT)),
+                        .bg(rgb(c_text())),
                 );
             }
             editor = editor.child(row.child(lines[i].clone()));
@@ -701,7 +701,7 @@ impl Render for ResolverView {
                     window.paint_quad(PaintQuad {
                         bounds: Bounds { origin: point(px(x), px(y)), size: size(px(4.0), px(thumb_h)) },
                         corner_radii: Corners::all(px(2.0)),
-                        background: rgb(BORDER).into(),
+                        background: rgb(c_border()).into(),
                         border_widths: Edges::all(px(0.0)),
                         border_color: transparent_black(),
                         border_style: BorderStyle::default(),
@@ -735,9 +735,9 @@ impl Render for ResolverView {
             .h(px(58.0))
             .w_full()
             .flex_none()
-            .bg(rgb(SURFACE))
+            .bg(rgb(c_surface()))
             .border_t_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(c_border()))
             .child(
                 div()
                     .absolute()
@@ -760,13 +760,13 @@ impl Render for ResolverView {
                     .h(px(26.0))
                     .px(px(8.0))
                     .rounded(px(4.0))
-                    .bg(rgb(SURFACE2))
+                    .bg(rgb(c_surface2()))
                     .border_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(rgb(c_border()))
                     .flex()
                     .items_center()
                     .text_size(UI)
-                    .text_color(rgb(TEXT))
+                    .text_color(rgb(c_text()))
                     .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
                         let n = this.doc.encoding_names().len();
                         this.enc = (this.enc + 1) % n.max(1);
@@ -783,13 +783,13 @@ impl Render for ResolverView {
                     .h(px(26.0))
                     .px(px(8.0))
                     .rounded(px(4.0))
-                    .bg(rgb(SURFACE2))
+                    .bg(rgb(c_surface2()))
                     .border_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(rgb(c_border()))
                     .flex()
                     .items_center()
                     .text_size(UI)
-                    .text_color(rgb(TEXT))
+                    .text_color(rgb(c_text()))
                     .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
                         this.eol = (this.eol + 1) % 2;
                         cx.notify();
@@ -832,8 +832,8 @@ impl Render for ResolverView {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(BG))
-            .text_color(rgb(TEXT))
+            .bg(rgb(c_bg()))
+            .text_color(rgb(c_text()))
             .font_family(UI_FAMILY)
             .text_size(UI)
             .track_focus(&self.focus_handle)
@@ -881,9 +881,9 @@ impl Render for ResolverView {
                 .top(px(my))
                 .w(px(300.0))
                 .rounded(px(6.0))
-                .bg(rgb(SURFACE2))
+                .bg(rgb(c_surface2()))
                 .border_1()
-                .border_color(rgb(BORDER))
+                .border_color(rgb(c_border()))
                 .py(px(5.0))
                 .px(px(3.0));
             for (mi, (label, action)) in items.into_iter().enumerate() {
@@ -898,9 +898,9 @@ impl Render for ResolverView {
                         .items_center()
                         .px(px(6.0))
                         .text_size(UI)
-                        .text_color(rgb(TEXT))
+                        .text_color(rgb(c_text()))
                         .whitespace_nowrap()
-                        .hover(|s| s.bg(rgb(SURFACE3)))
+                        .hover(|s| s.bg(rgb(c_surface3())))
                         .on_mouse_up(MouseButton::Left, cx.listener(move |this, _, window, cx| {
                             this.menu = None;
                             match action.clone() {
@@ -953,9 +953,9 @@ impl Render for ResolverView {
             let card = div()
                 .w(px(470.0))
                 .rounded(px(8.0))
-                .bg(rgb(BG))
+                .bg(rgb(c_bg()))
                 .border_1()
-                .border_color(rgb(BORDER))
+                .border_color(rgb(c_border()))
                 .p(px(24.0))
                 .flex()
                 .flex_col()
@@ -966,7 +966,7 @@ impl Render for ResolverView {
                         .text_size(px(16.0))
                         .child(mtitle),
                 )
-                .child(div().text_size(UI).text_color(rgb(MUTED)).child(mtext))
+                .child(div().text_size(UI).text_color(rgb(c_muted())).child(mtext))
                 .child(
                     div()
                         .flex()

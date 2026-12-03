@@ -42,9 +42,9 @@ impl EchoApp {
             .h(px(56.0))
             .w_full()
             .flex_none()
-            .bg(rgb(SURFACE))
+            .bg(rgb(c_surface()))
             .border_b_1()
-            .border_color(rgb(BORDER));
+            .border_color(rgb(c_border()));
 
         bar = bar.child(div().absolute().left(px(16.0)).top(px(14.0)).child(app_logo(
             28.0,
@@ -60,7 +60,7 @@ impl EchoApp {
                 .h(px(24.0))
                 .font_family(UI_SEMI_FAMILY)
                 .text_size(REPO_TITLE)
-                .text_color(rgb(TEXT))
+                .text_color(rgb(c_text()))
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
@@ -74,7 +74,7 @@ impl EchoApp {
                 .w(px((w - 470.0).max(120.0)))
                 .h(px(18.0))
                 .text_size(UI_SMALL)
-                .text_color(rgb(FAINT))
+                .text_color(rgb(c_faint()))
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
@@ -104,6 +104,17 @@ impl EchoApp {
                 .w(px(62.0))
                 .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.open_help(cx)))
                 .child(button("btn-help", "Help", BtnKind::Ghost, false, true, Some(30.0)).w(px(62.0))),
+        );
+        right -= 6.0;
+        right -= 72.0;
+        bar = bar.child(
+            div()
+                .absolute()
+                .left(px(right))
+                .top(px(y))
+                .w(px(72.0))
+                .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.open_settings(cx)))
+                .child(button("btn-settings", "Settings", BtnKind::Ghost, false, true, Some(30.0)).w(px(72.0))),
         );
         right -= 6.0;
         right -= 62.0;
@@ -171,7 +182,7 @@ impl EchoApp {
                 ),
         );
         if busy {
-            bar = bar.child(top_progress(w, ACCENT));
+            bar = bar.child(top_progress(w, c_accent()));
         }
         let _ = window;
         bar
@@ -193,7 +204,7 @@ impl EchoApp {
             .h_full()
             .flex_none()
             .relative()
-            .child(div().absolute().left(px(2.5)).top(px(0.0)).w(px(1.0)).h_full().bg(rgb(BORDER_SOFT)))
+            .child(div().absolute().left(px(2.5)).top(px(0.0)).w(px(1.0)).h_full().bg(rgb(c_border_soft())))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                 this.drag_split = Some(0);
                 cx.notify();
@@ -235,7 +246,7 @@ impl EchoApp {
             .flex()
             .flex_col()
             .size_full()
-            .bg(rgb(SURFACE))
+            .bg(rgb(c_surface()))
             .child(head)
             .child(div().flex_1().min_h_0().w_full().relative().child(list))
             .child(commit)
@@ -259,7 +270,7 @@ impl EchoApp {
             .h(px(46.0))
             .w_full()
             .flex_none()
-            .bg(rgb(SURFACE))
+            .bg(rgb(c_surface()))
             .child(
                 div()
                     .absolute()
@@ -271,7 +282,7 @@ impl EchoApp {
                     .items_center()
                     .font_family(UI_SEMI_FAMILY)
                     .text_size(UI_SEMI_SMALL)
-                    .text_color(rgb(FAINT))
+                    .text_color(rgb(c_faint()))
                     .child(title),
             )
             .child(
@@ -314,7 +325,7 @@ impl EchoApp {
             .w_full()
             .h_full()
             .overflow_hidden()
-            .bg(rgb(SURFACE))
+            .bg(rgb(c_surface()))
             
             .on_scroll_wheel(cx.listener(|this, ev: &ScrollWheelEvent, _, cx| {
                 let dy = f32::from(ev.delta.pixel_delta(px(ROW)).y);
@@ -359,7 +370,7 @@ impl EchoApp {
                     .items_center()
                     .justify_center()
                     .text_size(UI)
-                    .text_color(rgb(FAINT))
+                    .text_color(rgb(c_faint()))
                     .child("Working tree clean"),
             );
         }
@@ -384,7 +395,7 @@ impl EchoApp {
                             .items_center()
                             .font_family(UI_SEMI_FAMILY)
                             .text_size(UI_SEMI_SMALL)
-                            .text_color(rgb(FAINT))
+                            .text_color(rgb(c_faint()))
                             .child(text.to_uppercase()),
                     );
                 }
@@ -463,8 +474,8 @@ impl EchoApp {
             // directory label never slides underneath it.
             .pr(px(19.0))
             .gap(px(8.0))
-            .when(selected, |d| d.bg(rgb(SELECTION)))
-            .when(!selected, |d| d.hover(|s| s.bg(rgb(SURFACE2))))
+            .when(selected, |d| d.bg(rgb(c_selection())))
+            .when(!selected, |d| d.hover(|s| s.bg(rgb(c_surface2()))))
             .child(chip)
             .child(
                 div()
@@ -474,7 +485,7 @@ impl EchoApp {
                     .whitespace_nowrap()
                     .text_ellipsis()
                     .text_size(UI)
-                    .text_color(rgb(TEXT))
+                    .text_color(rgb(c_text()))
                     .child(name.to_string()),
             );
         if !dir.is_empty() {
@@ -484,7 +495,7 @@ impl EchoApp {
                     .overflow_hidden()
                     .text_ellipsis()
                     .text_size(UI_SMALL)
-                    .text_color(rgb(FAINT))
+                    .text_color(rgb(c_faint()))
                     .whitespace_nowrap()
                     .child(dir.to_string()),
             );
@@ -505,7 +516,7 @@ impl EchoApp {
             focused,
             UI_FAMILY,
             MULTILINE_INPUT,
-            TEXT,
+            c_text(),
         );
         let box_el = div()
             .absolute()
@@ -515,9 +526,9 @@ impl EchoApp {
             .h(px(84.0))
             .p(px(9.0))
             .rounded(px(6.0))
-            .bg(rgb(if focused { mix(SURFACE2, ACCENT, 0.05) } else { SURFACE2 }))
+            .bg(rgb(if focused { mix(c_surface2(), c_accent(), 0.05) } else { c_surface2() }))
             .border_1()
-            .border_color(if focused { rgb(ACCENT) } else { rgb(BORDER) })
+            .border_color(if focused { rgb(c_accent()) } else { rgb(c_border()) })
             .overflow_hidden()
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                 this.focus = Focus::Commit;
@@ -529,9 +540,9 @@ impl EchoApp {
             .h(px(182.0))
             .w_full()
             .flex_none()
-            .bg(rgb(SURFACE))
+            .bg(rgb(c_surface()))
             .border_t_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(c_border()))
             .child(
                 div()
                     .absolute()
@@ -541,7 +552,7 @@ impl EchoApp {
                     .h(px(18.0))
                     .font_family(UI_SEMI_FAMILY)
                     .text_size(UI_SEMI_SMALL)
-                    .text_color(rgb(FAINT))
+                    .text_color(rgb(c_faint()))
                     .child("COMMIT MESSAGE"),
             )
             .child(
@@ -553,7 +564,7 @@ impl EchoApp {
                     .h(px(18.0))
                     .text_right()
                     .text_size(UI_SMALL)
-                    .text_color(rgb(FAINT))
+                    .text_color(rgb(c_faint()))
                     .child("Ctrl+Enter"),
             )
             .child(box_el)
@@ -588,13 +599,13 @@ impl EchoApp {
     // ------------------------------------------------------------ right panel
 
     fn right_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let mut row = div().flex().flex_row().h(px(44.0)).w_full().bg(rgb(SURFACE));
+        let mut row = div().flex().flex_row().h(px(44.0)).w_full().bg(rgb(c_surface()));
         let mut x = 10.0f32;
         for (i, item) in ["Diff", "History", "Console"].iter().enumerate() {
             let tw = text_width(window, item, UI_SEMI, UI_SEMI_FAMILY, FontWeight::SEMIBOLD);
             let w = tw + 28.0;
             let sel = i == self.tab;
-            let color = if sel { TEXT } else { MUTED };
+            let color = if sel { c_text() } else { c_muted() };
             let uw = f32::min(w - 12.0, tw + 2.0);
             row = row.child(
                 div()
@@ -610,7 +621,7 @@ impl EchoApp {
                     .text_size(UI_SEMI)
                     .text_color(rgb(color))
                     .cursor_pointer()
-                    .hover(|s| s.text_color(rgb(TEXT)))
+                    .hover(|s| s.text_color(rgb(c_text())))
                     .on_mouse_up(MouseButton::Left, cx.listener(move |this, _, _, cx| {
                         this.tab = i;
                         this.focus = if i == 2 { Focus::Console } else { Focus::None };
@@ -630,7 +641,7 @@ impl EchoApp {
                                 .w(px(uw))
                                 .h(px(2.0))
                                 .rounded(px(1.0))
-                                .bg(rgb(ACCENT)),
+                                .bg(rgb(c_accent())),
                         )
                     }),
             );
@@ -640,7 +651,7 @@ impl EchoApp {
         let tabs = row
             .child(div().flex_1())
             .border_b_1()
-            .border_color(rgb(BORDER));
+            .border_color(rgb(c_border()));
         let page = match self.tab {
             0 => self.diff_page(window, cx),
             1 => self.history_page(window, cx),
@@ -650,7 +661,7 @@ impl EchoApp {
             .flex()
             .flex_col()
             .size_full()
-            .bg(rgb(BG))
+            .bg(rgb(c_bg()))
             .child(tabs)
             .child(div().flex_1().min_h_0().w_full().flex().flex_col().relative().child(page))
     }
@@ -693,9 +704,9 @@ impl EchoApp {
             .h(px(54.0))
             .w_full()
             .flex_none()
-            .bg(rgb(SURFACE))
+            .bg(rgb(c_surface()))
             .border_b_1()
-            .border_color(rgb(BORDER));
+            .border_color(rgb(c_border()));
         let text_w;
         if conflicted {
             let bw = button_width_unmeasured("Resolve conflict");
@@ -757,7 +768,7 @@ impl EchoApp {
                     .h(px(22.0))
                     .font_family(MONO_FAMILY)
                     .text_size(MONO)
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(c_muted()))
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
@@ -771,7 +782,7 @@ impl EchoApp {
                     .w(px(text_w))
                     .h(px(18.0))
                     .text_size(UI_SMALL)
-                    .text_color(rgb(FAINT))
+                    .text_color(rgb(c_faint()))
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
@@ -783,14 +794,14 @@ impl EchoApp {
             .flex()
             .flex_col()
             .size_full()
-            .bg(rgb(SURFACE))
+            .bg(rgb(c_surface()))
             .child(header)
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
                     .relative()
-                    .bg(rgb(SURFACE))
+                    .bg(rgb(c_surface()))
                     .pt(px(8.0))
                     .pl(px(14.0))
                     .pr(px(14.0))
@@ -810,16 +821,16 @@ impl EchoApp {
             .flex()
             .flex_col()
             .size_full()
-            .bg(rgb(BG))
-            .child(div().h(px(top)).w_full().flex_none().bg(rgb(SURFACE)).child(list))
+            .bg(rgb(c_bg()))
+            .child(div().h(px(top)).w_full().flex_none().bg(rgb(c_surface())).child(list))
             .child(
                 div()
                     .h(px(6.0))
                     .w_full()
                     .flex_none()
                     .relative()
-                    .bg(rgb(BG))
-                    .child(div().absolute().left(px(0.0)).top(px(2.5)).w_full().h(px(1.0)).bg(rgb(BORDER_SOFT)))
+                    .bg(rgb(c_bg()))
+                    .child(div().absolute().left(px(0.0)).top(px(2.5)).w_full().h(px(1.0)).bg(rgb(c_border_soft())))
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                         this.drag_split = Some(1);
                         cx.notify();
@@ -830,7 +841,7 @@ impl EchoApp {
                     .flex_1()
                     .min_h_0()
                     .relative()
-                    .bg(rgb(SURFACE))
+                    .bg(rgb(c_surface()))
                     .pt(px(8.0))
                     .pl(px(14.0))
                     .pr(px(14.0))
@@ -850,7 +861,7 @@ impl EchoApp {
             .w_full()
             .h_full()
             .overflow_hidden()
-            .bg(rgb(SURFACE))
+            .bg(rgb(c_surface()))
             
             .on_scroll_wheel(cx.listener(|this, ev: &ScrollWheelEvent, _, cx| {
                 let dy = f32::from(ev.delta.pixel_delta(px(32.0)).y);
@@ -888,7 +899,7 @@ impl EchoApp {
                     .items_center()
                     .justify_center()
                     .text_size(UI)
-                    .text_color(rgb(FAINT))
+                    .text_color(rgb(c_faint()))
                     .child("No commits yet"),
             );
         }
@@ -939,15 +950,15 @@ impl EchoApp {
                                     .pl(px(9.0))
                                     .pr(px(19.0))
                                     .gap(px(8.0))
-                                    .when(selected, |d| d.bg(rgb(SELECTION)))
-                                    .when(!selected, |d| d.hover(|s| s.bg(rgb(SURFACE2))))
+                                    .when(selected, |d| d.bg(rgb(c_selection())))
+                                    .when(!selected, |d| d.hover(|s| s.bg(rgb(c_surface2()))))
                                     .child(
                                         div()
                                             .w(px(66.0))
                                             .flex_none()
                                             .font_family(MONO_FAMILY)
                                             .text_size(MONO_SMALL)
-                                            .text_color(rgb(ACCENT))
+                                            .text_color(rgb(c_accent()))
                                             .child(c.short.clone()),
                                     )
                                     .child(
@@ -958,7 +969,7 @@ impl EchoApp {
                                             .whitespace_nowrap()
                                             .text_ellipsis()
                                             .text_size(UI)
-                                            .text_color(rgb(TEXT))
+                                            .text_color(rgb(c_text()))
                                             .child(c.subject.clone()),
                                     )
                                     .child(
@@ -967,7 +978,7 @@ impl EchoApp {
                                             .overflow_hidden()
                                             .text_ellipsis()
                                             .text_size(UI_SMALL)
-                                            .text_color(rgb(FAINT))
+                                            .text_color(rgb(c_faint()))
                                             .whitespace_nowrap()
                                             .child(format!("{}  \u{00b7}  {}", c.author, c.when)),
                                     ),
@@ -1044,7 +1055,7 @@ impl EchoApp {
             .w_full()
             .h_full()
             .overflow_hidden()
-            .bg(rgb(SURFACE))
+            .bg(rgb(c_surface()))
             .on_scroll_wheel(cx.listener(move |this: &mut Self, ev: &ScrollWheelEvent, _, cx| {
                 let p = ev.delta.pixel_delta(px(ROW_H));
                 let mut dx = f32::from(p.x);
@@ -1164,7 +1175,7 @@ impl EchoApp {
                     };
                 let x = f32::from(bounds.origin.x) + thumb_x;
                 let y = f32::from(bounds.origin.y) + (h - 4.0) / 2.0;
-                let color = if hot { mix(BORDER, TEXT, 0.35) } else { BORDER };
+                let color = if hot { mix(c_border(), c_text(), 0.35) } else { c_border() };
                 window.paint_quad(PaintQuad {
                     bounds: Bounds {
                         origin: point(px(x), px(y)),
@@ -1258,7 +1269,7 @@ impl EchoApp {
                 let thumb_y = track_top + if maxs <= 0.0 { 0.0 } else { (track_h - thumb_h) * (scroll / maxs) };
                 let x = f32::from(bounds.origin.x) + f32::from(bounds.size.width) - 8.0;
                 let y = f32::from(bounds.origin.y) + thumb_y;
-                let color = if hot { mix(BORDER, TEXT, 0.35) } else { BORDER };
+                let color = if hot { mix(c_border(), c_text(), 0.35) } else { c_border() };
                 window.paint_quad(PaintQuad {
                     bounds: Bounds { origin: point(px(x), px(y)), size: size(px(4.0), px(thumb_h)) },
                     corner_radii: Corners::all(px(2.0)),
@@ -1391,10 +1402,10 @@ impl EchoApp {
         let left = self.status_text.clone();
         let busy = self.busy;
         let (right, color) = match &self.toast {
-            Some((text, err, _)) => (text.clone(), if *err { RED } else { GREEN }),
+            Some((text, err, _)) => (text.clone(), if *err { c_red() } else { c_green() }),
             None => match &self.working_text {
-                Some(t) => (t.clone(), ACCENT),
-                None => (self.default_status_right.clone(), FAINT),
+                Some(t) => (t.clone(), c_accent()),
+                None => (self.default_status_right.clone(), c_faint()),
             },
         };
         div()
@@ -1402,9 +1413,9 @@ impl EchoApp {
             .h(px(28.0))
             .w_full()
             .flex_none()
-            .bg(rgb(SURFACE))
+            .bg(rgb(c_surface()))
             .border_t_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(c_border()))
             .child(
                 div()
                     .absolute()
@@ -1415,7 +1426,7 @@ impl EchoApp {
                     .flex()
                     .items_center()
                     .text_size(UI_SMALL)
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(c_muted()))
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .child(left),
@@ -1446,7 +1457,7 @@ impl EchoApp {
                                     .flex()
                                     .items_center()
                                     .justify_end()
-                                    .when(busy, |d| d.child(loading_dots(3.5, ACCENT))),
+                                    .when(busy, |d| d.child(loading_dots(3.5, c_accent()))),
                             )
                             .child(right),
                     ),
@@ -1500,8 +1511,8 @@ impl EchoApp {
             .flex()
             .flex_col()
             .size_full()
-            .bg(rgb(CONSOLE_BG))
-            .child(div().flex_1().min_h_0().relative().bg(rgb(CONSOLE_BG)).child(output))
+            .bg(rgb(c_console_bg()))
+            .child(div().flex_1().min_h_0().relative().bg(rgb(c_console_bg())).child(output))
             .child(bar);
         if !self.console.suggestions.is_empty() && self.focus == Focus::Console && !self.console.running {
             page = page.child(self.suggestions_popup(w, cx));
@@ -1524,7 +1535,7 @@ impl EchoApp {
             .relative()
             .size_full()
             .overflow_hidden()
-            .bg(rgb(CONSOLE_BG))
+            .bg(rgb(c_console_bg()))
             .on_scroll_wheel(cx.listener(|this, ev: &ScrollWheelEvent, _, cx| {
                 let dy = f32::from(ev.delta.pixel_delta(px(ROW_H)).y);
                 let content = this.console.lines.len() as f32 * ROW_H;
@@ -1587,7 +1598,7 @@ impl EchoApp {
             focused && !self.console.running,
             UI_FAMILY,
             UI,
-            TEXT,
+            c_text(),
         );
         let input_box = div()
             .absolute()
@@ -1598,9 +1609,9 @@ impl EchoApp {
             .px(px(9.0))
             .py(px(7.0))
             .rounded(px(6.0))
-            .bg(rgb(if focused { mix(SURFACE2, ACCENT, 0.05) } else { SURFACE2 }))
+            .bg(rgb(if focused { mix(c_surface2(), c_accent(), 0.05) } else { c_surface2() }))
             .border_1()
-            .border_color(if focused { rgb(ACCENT) } else { rgb(BORDER) })
+            .border_color(if focused { rgb(c_accent()) } else { rgb(c_border()) })
             .overflow_hidden()
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                 this.focus = Focus::Console;
@@ -1646,7 +1657,7 @@ impl EchoApp {
                     .flex()
                     .items_center()
                     .text_size(UI_SMALL)
-                    .text_color(rgb(FAINT))
+                    .text_color(rgb(c_faint()))
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .child("Enter runs \u{00b7} Tab completes \u{00b7} \u{2191}\u{2193} history \u{00b7} Ctrl+C stops \u{00b7} full shell: pipes, flags and stdin all work"),
@@ -1659,9 +1670,9 @@ impl EchoApp {
             .h(px(88.0))
             .w_full()
             .flex_none()
-            .bg(rgb(SURFACE))
+            .bg(rgb(c_surface()))
             .border_t_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(c_border()))
             .child(
                 div()
                     .absolute()
@@ -1673,7 +1684,7 @@ impl EchoApp {
                     .items_center()
                     .justify_center()
                     .text_size(PROMPT)
-                    .text_color(rgb(if running { YELLOW } else { ACCENT }))
+                    .text_color(rgb(if running { c_yellow() } else { c_accent() }))
                     .child("\u{276f}"),
             )
             .child(input_box)
@@ -1716,7 +1727,7 @@ impl EchoApp {
                         .justify_end()
                         .font_family(MONO_FAMILY)
                         .text_size(MONO_SMALL)
-                        .text_color(rgb(FAINT))
+                        .text_color(rgb(c_faint()))
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .child(self.console.work_dir.clone()),
@@ -1738,9 +1749,9 @@ impl EchoApp {
             .w(px(popup_w))
             .h(px(h))
             .rounded(px(6.0))
-            .bg(rgb(SURFACE2))
+            .bg(rgb(c_surface2()))
             .border_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(c_border()))
             .p(px(4.0));
         let items = self.console.suggestions.clone();
         let selected = self.console.suggestion.unwrap_or(0);
@@ -1760,9 +1771,9 @@ impl EchoApp {
                     .px(px(11.0))
                     .font_family(MONO_FAMILY)
                     .text_size(MONO_SMALL)
-                    .text_color(rgb(if sel { TEXT } else { MUTED }))
-                    .when(sel, |d| d.bg(rgb(SELECTION)))
-                    .hover(|s| s.bg(rgb(SURFACE3)))
+                    .text_color(rgb(if sel { c_text() } else { c_muted() }))
+                    .when(sel, |d| d.bg(rgb(c_selection())))
+                    .hover(|s| s.bg(rgb(c_surface3())))
                     .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
                         this.console.input.set_text(pick2.clone());
                         this.console.suggestions.clear();
@@ -1777,7 +1788,7 @@ impl EchoApp {
                                 .w(px(2.0))
                                 .h(px(row_h - 12.0))
                                 .rounded(px(1.0))
-                                .bg(rgb(ACCENT)),
+                                .bg(rgb(c_accent())),
                         )
                     })
                     .child(pick.clone()),
@@ -1819,7 +1830,7 @@ impl EchoApp {
                     .items_center()
                     .justify_center()
                     .text_size(UI)
-                    .text_color(rgb(FAINT))
+                    .text_color(rgb(c_faint()))
                     .child("No recent repositories yet"),
             );
         }
@@ -1875,8 +1886,8 @@ impl EchoApp {
                                     .pl(px(9.0))
                                     .pr(px(19.0))
                                     .gap(px(8.0))
-                                    .when(self.recent_sel == Some(i), |d| d.bg(rgb(SELECTION)))
-                                    .hover(|s| s.bg(rgb(SURFACE2)))
+                                    .when(self.recent_sel == Some(i), |d| d.bg(rgb(c_selection())))
+                                    .hover(|s| s.bg(rgb(c_surface2())))
                                     .child(
                                         div()
                                             .w(px(18.0))
@@ -1884,7 +1895,7 @@ impl EchoApp {
                                             .items_center()
                                             .justify_center()
                                             .text_size(px(10.0))
-                                            .text_color(rgb(if exists { ACCENT } else { FAINT }))
+                                            .text_color(rgb(if exists { c_accent() } else { c_faint() }))
                                             .child("\u{25cf}"),
                                     )
                                     .child(
@@ -1895,7 +1906,7 @@ impl EchoApp {
                                             .whitespace_nowrap()
                                             .text_ellipsis()
                                             .text_size(UI)
-                                            .text_color(rgb(TEXT))
+                                            .text_color(rgb(c_text()))
                                             .child(if name.is_empty() { path.clone() } else { name }),
                                     )
                                     .child(
@@ -1904,7 +1915,7 @@ impl EchoApp {
                                             .overflow_hidden()
                                             .text_ellipsis()
                                             .text_size(UI_SMALL)
-                                            .text_color(rgb(FAINT))
+                                            .text_color(rgb(c_faint()))
                                             .whitespace_nowrap()
                                             .child(path),
                                     ),
@@ -1924,9 +1935,9 @@ impl EchoApp {
             .w(px(cw))
             .h(px(ch))
             .rounded(px(14.0))
-            .bg(rgb(SURFACE))
+            .bg(rgb(c_surface()))
             .border_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(c_border()))
             .child(
                 div()
                     .absolute()
@@ -1946,7 +1957,7 @@ impl EchoApp {
                     .justify_center()
                     .font_family(UI_SEMI_FAMILY)
                     .text_size(TITLE_BIG)
-                    .text_color(rgb(TEXT))
+                    .text_color(rgb(c_text()))
                     .child(crate::settings::NAME),
             )
             .child(
@@ -1960,7 +1971,7 @@ impl EchoApp {
                     .items_center()
                     .justify_center()
                     .text_size(UI)
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(c_muted()))
                     .child(crate::settings::TAGLINE),
             )
             .child(
@@ -1983,7 +1994,7 @@ impl EchoApp {
                     .items_center()
                     .justify_center()
                     .text_size(UI_SMALL)
-                    .text_color(rgb(FAINT))
+                    .text_color(rgb(c_faint()))
                     .child("or drop a folder anywhere on this window"),
             )
             .child(
@@ -1997,7 +2008,7 @@ impl EchoApp {
                     .items_center()
                     .font_family(UI_SEMI_FAMILY)
                     .text_size(UI_SEMI_SMALL)
-                    .text_color(rgb(FAINT))
+                    .text_color(rgb(c_faint()))
                     .child("RECENT"),
             )
             .child(
@@ -2012,7 +2023,7 @@ impl EchoApp {
         div()
             .relative()
             .size_full()
-            .bg(rgb(BG))
+            .bg(rgb(c_bg()))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                 if this.focus != Focus::None {
                     this.focus = Focus::None;
@@ -2031,7 +2042,7 @@ impl EchoApp {
                     .items_center()
                     .justify_center()
                     .text_size(UI_SMALL)
-                    .text_color(rgb(FAINT))
+                    .text_color(rgb(c_faint()))
                     .child("Git runs locally on your machine \u{00b7} Ctrl+O opens a repository"),
             )
     }
@@ -2047,9 +2058,9 @@ impl EchoApp {
             .top(px(menu.y))
             .w(px(menu.width))
             .rounded(px(6.0))
-            .bg(rgb(SURFACE2))
+            .bg(rgb(c_surface2()))
             .border_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(c_border()))
             .py(px(5.0))
             .px(px(3.0))
             .flex()
@@ -2069,7 +2080,7 @@ impl EchoApp {
                         .flex()
                         .items_center()
                         .px(px(5.0))
-                        .child(div().h(px(1.0)).w_full().bg(rgb(BORDER))),
+                        .child(div().h(px(1.0)).w_full().bg(rgb(c_border()))),
                 );
                 continue;
             }
@@ -2090,9 +2101,9 @@ impl EchoApp {
                     .items_center()
                     .px(px(6.0))
                     .text_size(UI)
-                    .text_color(rgb(TEXT))
+                    .text_color(rgb(c_text()))
                     .whitespace_nowrap()
-                    .hover(|s| s.bg(rgb(SURFACE3)))
+                    .hover(|s| s.bg(rgb(c_surface3())))
                     .on_mouse_up(MouseButton::Left, cx.listener(move |this, _, _, cx| {
                         this.menu = None;
                         this.run_menu_action(action.clone(), cx);
@@ -2162,9 +2173,9 @@ impl EchoApp {
         let mut card = div()
             .w(px(470.0))
             .rounded(px(8.0))
-            .bg(rgb(BG))
+            .bg(rgb(c_bg()))
             .border_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(c_border()))
             .p(px(24.0))
             .flex()
             .flex_col()
@@ -2173,19 +2184,19 @@ impl EchoApp {
                 div()
                     .font_family(UI_SEMI_FAMILY)
                     .text_size(px(16.0))
-                    .text_color(rgb(TEXT))
+                    .text_color(rgb(c_text()))
                     .child(modal.title.clone()),
             )
             .child(
                 div()
                     .text_size(UI)
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(c_muted()))
                     .w_full()
                     .child(modal.message.clone()),
             );
         if let Some(prompt) = &modal.prompt {
             let focused = self.focus == Focus::Prompt;
-            let edit = edit_line(prompt, "", focused, UI_FAMILY, UI, TEXT);
+            let edit = edit_line(prompt, "", focused, UI_FAMILY, UI, c_text());
             card = card.child(
                 div()
                     .w_full()
@@ -2193,9 +2204,9 @@ impl EchoApp {
                     .px(px(9.0))
                     .py(px(7.0))
                     .rounded(px(6.0))
-                    .bg(rgb(SURFACE2))
+                    .bg(rgb(c_surface2()))
                     .border_1()
-                    .border_color(if focused { rgb(ACCENT) } else { rgb(BORDER) })
+                    .border_color(if focused { rgb(c_accent()) } else { rgb(c_border()) })
                     .overflow_hidden()
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                         this.focus = Focus::Prompt;
@@ -2210,14 +2221,14 @@ impl EchoApp {
                     .w_full()
                     .h(px(130.0))
                     .rounded(px(2.0))
-                    .bg(rgb(CONSOLE_BG))
+                    .bg(rgb(c_console_bg()))
                     .border_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(rgb(c_border()))
                     .p(px(8.0))
                     .overflow_hidden()
                     .font_family(MONO_FAMILY)
                     .text_size(MONO_SMALL)
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(c_muted()))
                     .child(details.clone()),
             );
         }
@@ -2292,10 +2303,10 @@ impl Render for EchoApp {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(BG))
+            .bg(rgb(c_bg()))
             .font_family(UI_FAMILY)
             .text_size(UI)
-            .text_color(rgb(TEXT))
+            .text_color(rgb(c_text()))
             .track_focus(&self.focus_handle)
             .key_context("EchoGit")
             .on_action(cx.listener(|this, _: &crate::app::CompleteSuggestion, _, cx| {

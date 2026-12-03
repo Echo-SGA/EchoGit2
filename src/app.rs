@@ -14,6 +14,7 @@ use crate::git::{self, ChangeItem, CommitInfo, GitClient, RepoStatus};
 use crate::settings::{self, Settings};
 use crate::theme::*;
 use crate::ui::*;
+use crate::update::{self, ReleaseInfo, UpdateStatus};
 
 // Tab is consumed by gpui-base's Root focus traversal before key listeners run,
 // so the console completion is registered as an action in a deeper key context.
@@ -148,7 +149,7 @@ impl DocView {
 
     pub fn set_diff(&mut self, text: &str) {
         if text.trim().is_empty() {
-            self.set_message("No changes to show.", MUTED);
+            self.set_message("No changes to show.", c_muted());
             return;
         }
         self.set_lines(parse_diff_lines(text));
@@ -165,7 +166,7 @@ impl DocView {
 
     pub fn set_conflict_preview(&mut self, text: &str) {
         if text.is_empty() {
-            self.set_message("The file is deleted on one side.", MUTED);
+            self.set_message("The file is deleted on one side.", c_muted());
             return;
         }
         let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
@@ -392,6 +393,7 @@ pub struct EchoApp {
 impl EchoApp {
     pub fn new(start_path: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings = settings::load_settings();
+        crate::theme::apply(settings.theme, settings.custom_theme);
         let git_version = git::git_version();
         let focus_handle = cx.focus_handle();
         let mut app = Self {
@@ -420,9 +422,9 @@ impl EchoApp {
             recent_sel: None,
             commit_edit: TextEdit::default(),
             amend: false,
-            diff: DocView::message("Select a changed file to view its diff.", MUTED),
+            diff: DocView::message("Select a changed file to view its diff.", c_muted()),
             diff_key: None,
-            commit_diff: DocView::message("Select a commit to see its details.", MUTED),
+            commit_diff: DocView::message("Select a commit to see its details.", c_muted()),
             conflict_preview: None,
             console: Console::default(),
             console_scroll: ListState::default(),
@@ -453,14 +455,7 @@ impl EchoApp {
         let weak = cx.weak_entity();
         cx.on_window_closed(move |cx, _id| {
             let _ = weak.update(cx, |this, _cx| {
-                settings::save_settings(
-                    this.repo.as_deref(),
-                    f32::from(this.window_size.width),
-                    f32::from(this.window_size.height),
-                    this.maximized,
-                    this.split.max(0.0) as i32,
-                    &this.help_lang,
-                );
+                this.persist_settings();
             });
         });
         app.default_status_right = if app.git_version.is_empty() {
@@ -476,6 +471,9 @@ impl EchoApp {
             app.open_repo(&path, cx, start_path.is_some());
         } else {
             app.refresh_recent();
+        }
+        if app.settings.auto_update && !cfg!(debug_assertions) {
+            cx.defer_in(window, |app, _window, cx| app.check_for_updates(true, cx));
         }
         app
     }
@@ -558,8 +556,8 @@ impl EchoApp {
         self.head = None;
         self.diff_key = None;
         self.sel_change = None;
-        self.diff = DocView::message("Select a changed file to view its diff.", MUTED);
-        self.commit_diff = DocView::message("Select a commit to see its details.", MUTED);
+        self.diff = DocView::message("Select a changed file to view its diff.", c_muted());
+        self.commit_diff = DocView::message("Select a commit to see its details.", c_muted());
         self.split = -1.0;
         self.set_working(true, Some("Loading repository\u{2026}".into()), cx);
         self.refresh_all(false, cx);
@@ -784,7 +782,7 @@ impl EchoApp {
         self.history.scroll = 0.0;
         if self.commits.is_empty() {
             self.sel_commit = None;
-            self.commit_diff.set_message("No commits yet.", MUTED);
+            self.commit_diff.set_message("No commits yet.", c_muted());
         } else if self.sel_commit.is_none() {
             self.sel_commit = Some(0);
             self.show_commit_diff(0, false, false, cx);
@@ -796,7 +794,7 @@ impl EchoApp {
     pub fn show_selected_diff(&mut self, switch_tab: bool, force: bool, cx: &mut Context<Self>) {
         let Some(idx) = self.sel_change else {
             self.diff_key = None;
-            self.diff = DocView::message("Select a changed file on the left to see its diff here.", MUTED);
+            self.diff = DocView::message("Select a changed file on the left to see its diff here.", c_muted());
             return;
         };
         let Some(row) = self.change_rows.get(idx).cloned() else { return };
@@ -848,13 +846,13 @@ impl EchoApp {
                 match prepared {
                     PreparedChange::Conflict(text) => {
                         if conflict::looks_binary(&text) {
-                            this.diff.set_message("Binary file conflict - use Resolve conflict to pick a version.", MUTED);
+                            this.diff.set_message("Binary file conflict - use Resolve conflict to pick a version.", c_muted());
                         } else {
                             this.diff.set_conflict_preview(&text);
                         }
                     }
                     PreparedChange::Diff(lines) if lines.is_empty() => {
-                        this.diff.set_message("No changes to show.", MUTED);
+                        this.diff.set_message("No changes to show.", c_muted());
                     }
                     PreparedChange::Diff(lines) => this.diff.set_lines(lines),
                 }
@@ -886,7 +884,7 @@ impl EchoApp {
                 }
                 match lines {
                     Some(lines) => this.commit_diff.set_lines(lines),
-                    None => this.commit_diff.set_message("No changes to show.", MUTED),
+                    None => this.commit_diff.set_message("No changes to show.", c_muted()),
                 }
                 cx.notify();
             });
@@ -1131,7 +1129,7 @@ impl EchoApp {
         }
         self.console.suggestions.clear();
         if self.console.running {
-            self.console.write_line("A command is already running \u{2014} press Stop first.", YELLOW);
+            self.console.write_line("A command is already running \u{2014} press Stop first.", c_yellow());
             return;
         }
         if cmd.eq_ignore_ascii_case("clear") || cmd.eq_ignore_ascii_case("cls") {
@@ -1141,7 +1139,7 @@ impl EchoApp {
         }
         if cmd.eq_ignore_ascii_case("cd") {
             let wd = self.console.work_dir.clone();
-            self.console.write_line(&wd, MUTED);
+            self.console.write_line(&wd, c_muted());
             cx.notify();
             return;
         }
@@ -1157,17 +1155,17 @@ impl EchoApp {
                     let s = p.to_string_lossy().into_owned();
                     let s = s.trim_start_matches("\\\\?\\").to_string();
                     self.console.work_dir = s.clone();
-                    self.console.write_line(&s, MUTED);
+                    self.console.write_line(&s, c_muted());
                 }
-                _ => self.console.write_line(&format!("Not a directory: {dir}"), RED),
+                _ => self.console.write_line(&format!("Not a directory: {dir}"), c_red()),
             }
             cx.notify();
             return;
         }
 
         self.console.add_history(&cmd);
-        self.console.write("> ", ACCENT);
-        self.console.write(&cmd, TEXT);
+        self.console.write("> ", c_accent());
+        self.console.write(&cmd, c_text());
         self.console.new_line();
         self.console_scroll.scroll = f32::MAX;
 
@@ -1209,7 +1207,7 @@ impl EchoApp {
                                     this.finish_console(code, cx);
                                 }
                                 ConsoleEvent::Failed(e) => {
-                                    this.console.write_line(&e, RED);
+                                    this.console.write_line(&e, c_red());
                                     this.finish_console(-1, cx);
                                 }
                             }
@@ -1239,9 +1237,9 @@ impl EchoApp {
         }
         let secs = self.console_started.map(|s| s.elapsed().as_secs_f64()).unwrap_or(0.0);
         if code != 0 {
-            self.console.write_line(&format!("\u{2716} exit {code}   ({secs:.1}s)"), RED);
+            self.console.write_line(&format!("\u{2716} exit {code}   ({secs:.1}s)"), c_red());
         } else {
-            self.console.write_line(&format!("\u{2713} done   ({secs:.1}s)"), DONE_GREEN);
+            self.console.write_line(&format!("\u{2713} done   ({secs:.1}s)"), c_done_green());
         }
         self.console.scroll = f32::MAX;
         if code == 0 {
@@ -1434,6 +1432,10 @@ impl EchoApp {
 
         if ctrl {
             match key {
+                "," | "comma" | ";" => {
+                    self.open_settings(cx);
+                    return true;
+                }
                 "o" => {
                     self.open_repo_dialog(cx);
                     return true;
@@ -1688,6 +1690,11 @@ impl EchoApp {
     }
 
     pub fn close_requested(&mut self, cx: &mut Context<Self>) {
+        self.persist_settings();
+        let _ = cx;
+    }
+
+    pub fn persist_settings(&self) {
         settings::save_settings(
             self.repo.as_deref(),
             f32::from(self.window_size.width),
@@ -1695,8 +1702,10 @@ impl EchoApp {
             self.maximized,
             self.split.max(0.0) as i32,
             &self.help_lang,
+            self.settings.theme,
+            &self.settings.custom_theme,
+            self.settings.auto_update,
         );
-        let _ = cx;
     }
 }
 
@@ -1767,6 +1776,128 @@ impl EchoApp {
             let view = cx.new(|cx| crate::help::HelpView::new(lang.clone(), Some(main.clone()), window, cx));
             cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
         });
+    }
+
+    pub fn open_settings(&mut self, cx: &mut Context<Self>) {
+        let theme = self.settings.theme;
+        let custom = self.settings.custom_theme;
+        let auto_update = self.settings.auto_update;
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(px(1120.0), px(720.0)),
+                cx,
+            ))),
+            window_min_size: Some(size(px(960.0), px(640.0))),
+            titlebar: Some(TitlebarOptions {
+                title: Some(format!("Settings - {}", settings::NAME).into()),
+                appears_transparent: false,
+                traffic_light_position: None,
+            }),
+            ..Default::default()
+        };
+        let main = cx.weak_entity();
+        let _ = cx.open_window(options, move |window, cx| {
+            let view = cx.new(|cx| {
+                crate::preferences::SettingsView::new(
+                    theme,
+                    custom,
+                    auto_update,
+                    Some(main.clone()),
+                    window,
+                    cx,
+                )
+            });
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        });
+    }
+
+    pub fn check_for_updates(&mut self, automatic: bool, cx: &mut Context<Self>) {
+        if matches!(
+            update::status(),
+            UpdateStatus::Checking
+                | UpdateStatus::Downloading { .. }
+                | UpdateStatus::Installing { .. }
+        ) {
+            return;
+        }
+        update::set_status(UpdateStatus::Checking);
+        cx.refresh_windows();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { update::check_latest() })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(Some(release)) => {
+                        if automatic && this.settings.auto_update {
+                            this.install_update(release, cx);
+                        } else {
+                            update::set_status(UpdateStatus::Available { release });
+                            cx.refresh_windows();
+                        }
+                    }
+                    Ok(None) => {
+                        update::set_status(UpdateStatus::UpToDate {
+                            current: update::current_version(),
+                        });
+                        cx.refresh_windows();
+                    }
+                    Err(err) => {
+                        if automatic {
+                            update::set_status(UpdateStatus::Idle);
+                        } else {
+                            update::set_status(UpdateStatus::Error(err));
+                        }
+                        cx.refresh_windows();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn install_update(&mut self, release: ReleaseInfo, cx: &mut Context<Self>) {
+        if matches!(
+            update::status(),
+            UpdateStatus::Downloading { .. } | UpdateStatus::Installing { .. }
+        ) {
+            return;
+        }
+        let version = release.version.clone();
+        update::set_status(UpdateStatus::Downloading {
+            version: version.clone(),
+        });
+        cx.refresh_windows();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { update::download(&release) })
+                .await;
+            let _ = this.update(cx, |_this, cx| {
+                match result {
+                    Ok(path) => {
+                        update::set_status(UpdateStatus::Installing {
+                            version: version.clone(),
+                        });
+                        cx.refresh_windows();
+                        match update::install_and_restart(&path) {
+                            Ok(()) => cx.quit(),
+                            Err(err) => {
+                                update::set_status(UpdateStatus::Error(err));
+                                cx.refresh_windows();
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        update::set_status(UpdateStatus::Error(err));
+                        cx.refresh_windows();
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn open_branch_inspector(&mut self, cx: &mut Context<Self>) {
@@ -1841,12 +1972,12 @@ impl EchoApp {
 
 pub fn badge_color(c: char) -> u32 {
     match c {
-        'A' => GREEN,
-        'M' => YELLOW,
-        'D' => RED,
-        'R' | 'C' => PURPLE,
-        'U' => RED,
-        '?' => ACCENT,
-        _ => MUTED,
+        'A' => c_green(),
+        'M' => c_yellow(),
+        'D' => c_red(),
+        'R' | 'C' => c_purple(),
+        'U' => c_red(),
+        '?' => c_accent(),
+        _ => c_muted(),
     }
 }

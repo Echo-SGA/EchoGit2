@@ -1,4 +1,4 @@
-﻿//! Hand-drawn widgets that reproduce `src/Controls.cs` on top of GPUI primitives.
+//! Hand-drawn widgets that reproduce `src/Controls.cs` on top of GPUI primitives.
 
 use std::time::Duration;
 
@@ -23,11 +23,11 @@ impl Render for TooltipView {
             .px(px(8.0))
             .py(px(4.0))
             .rounded(px(4.0))
-            .bg(rgb(SURFACE3))
+            .bg(rgb(c_surface3()))
             .border_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(c_border()))
             .text_size(UI_SMALL)
-            .text_color(rgb(TEXT))
+            .text_color(rgb(c_text()))
             .whitespace_nowrap()
             .child(self.text.clone())
     }
@@ -51,6 +51,7 @@ fn control_tip(id: &ElementId, label: &SharedString) -> SharedString {
     let text = match name {
         "btn-open-repo" => "Open a repository",
         "btn-help" => "Open the guide (F1)",
+        "btn-settings" => "Theme and custom palette (Ctrl+,)",
         "btn-push" => "Push to the remote",
         "btn-pull" => "Pull from the remote",
         "btn-fetch" => "Fetch from the remote",
@@ -110,28 +111,28 @@ fn kind_colors(kind: BtnKind, hover: bool, down: bool) -> (Option<u32>, Option<u
     match kind {
         BtnKind::Primary => {
             let fill = if down {
-                ACCENT_DEEP
+                c_accent_deep()
             } else if hover {
-                PRIMARY_HOVER
+                c_primary_hover()
             } else {
-                ACCENT
+                c_accent()
             };
-            (Some(fill), None, PRIMARY_TEXT)
+            (Some(fill), None, c_primary_text())
         }
         BtnKind::Ghost => (
-            Some(if hover || down { SURFACE3 } else { SURFACE2 }),
-            Some(if hover { mix(BORDER, ACCENT, 0.35) } else { BORDER }),
-            TEXT,
+            Some(if hover || down { c_surface3() } else { c_surface2() }),
+            Some(if hover { mix(c_border(), c_accent(), 0.35) } else { c_border() }),
+            c_text(),
         ),
         BtnKind::Subtle => (
-            if hover { Some(SURFACE2) } else { None },
+            if hover { Some(c_surface2()) } else { None },
             None,
-            if hover { TEXT } else { MUTED },
+            if hover { c_text() } else { c_muted() },
         ),
         BtnKind::Danger => (
-            if hover { Some(DANGER_HOVER_FILL) } else { None },
-            if hover { Some(DANGER_HOVER_BORDER) } else { None },
-            RED,
+            if hover { Some(c_danger_hover_fill()) } else { None },
+            if hover { Some(c_danger_hover_border()) } else { None },
+            c_red(),
         ),
     }
 }
@@ -155,7 +156,7 @@ pub fn button(
     let h = height.unwrap_or(if small { 26.0 } else { 32.0 });
     let size = if small { UI_SEMI_SMALL } else { UI_SEMI };
 
-    let text_color = if enabled { txt } else { FAINT };
+    let text_color = if enabled { txt } else { c_faint() };
     div()
         .h(px(h))
         .px(px(pad_x))
@@ -248,9 +249,9 @@ pub fn checkbox(
     let id: ElementId = id.into();
     let tip = control_tip(&id, &label);
     let (fill, stroke) = if checked {
-        (ACCENT, ACCENT)
+        (c_accent(), c_accent())
     } else {
-        (SURFACE2, BORDER)
+        (c_surface2(), c_border())
     };
     let box_el = div()
         .relative()
@@ -288,9 +289,9 @@ pub fn checkbox(
         .items_center()
         .gap(px(7.0))
         .text_size(UI)
-        .text_color(rgb(if enabled { MUTED } else { FAINT }))
+        .text_color(rgb(if enabled { c_muted() } else { c_faint() }))
         .cursor_pointer()
-        .hover(|s| s.text_color(rgb(TEXT)))
+        .hover(|s| s.text_color(rgb(c_text())))
         .child(box_el)
         .child(label)
         .id(id)
@@ -324,7 +325,7 @@ pub fn paint_scrollbar(
         };
     let x = f32::from(area.origin.x) + f32::from(area.size.width) - 8.0;
     let y = f32::from(area.origin.y) + thumb_y;
-    let color = if hot { mix(BORDER, TEXT, 0.35) } else { BORDER };
+    let color = if hot { mix(c_border(), c_text(), 0.35) } else { c_border() };
     window.paint_quad(PaintQuad {
         bounds: Bounds {
             origin: point(px(x), px(y)),
@@ -612,7 +613,7 @@ pub fn edit_line(
     if edit.text.is_empty() && !focused && !placeholder.is_empty() {
         row = row.child(
             div()
-                .text_color(rgb(FAINT))
+                .text_color(rgb(c_faint()))
                 .child(placeholder.to_string()),
         );
         return row;
@@ -624,13 +625,13 @@ pub fn edit_line(
                     .flex_none()
                     .w(px(1.0))
                     .h(px(f32::from(size) + 3.0))
-                    .bg(rgb(TEXT)),
+                    .bg(rgb(c_text())),
             );
         }
         row = row.child(
             div()
                 .flex_none()
-                .when(selected, |d| d.bg(rgb(SELECTION)))
+                .when(selected, |d| d.bg(rgb(c_selection())))
                 .text_color(rgb(color))
                 .child(text),
         );
@@ -647,7 +648,7 @@ pub fn caret_at_end(size: Pixels) -> Div {
         .flex_none()
         .w(px(1.0))
         .h(px(f32::from(size) + 3.0))
-        .bg(rgb(TEXT))
+        .bg(rgb(c_text()))
 }
 
 // ---------------------------------------------------------------- misc
@@ -863,7 +864,7 @@ pub fn app_logo(size: f32, radius: f32, scale: f32) -> impl IntoElement {
         .rounded(px(radius))
         .overflow_hidden()
         .border_1()
-        .border_color(rgb(BORDER_SOFT))
+        .border_color(rgb(c_border_soft()))
         .child(gpui_kit::img(std::sync::Arc::new(image)).w_full().h_full());
     rounded_layer
 }

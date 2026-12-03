@@ -92,24 +92,24 @@ impl Console {
 
     pub fn banner(&mut self) {
         self.clear();
-        self.write_line("EchoGit2 console", theme::ACCENT);
+        self.write_line("EchoGit2 console", theme::c_accent());
         let wd = if self.work_dir.is_empty() { "(none)" } else { &self.work_dir };
-        self.write_line(&format!("Working directory: {wd}"), theme::MUTED);
+        self.write_line(&format!("Working directory: {wd}"), theme::c_muted());
         self.write_line(
             "Any command works here \u{2014} git or Windows shell. Output streams live, and stdin is forwarded while a command runs.",
-            theme::FAINT,
+            theme::c_faint(),
         );
-        self.write_line("", theme::TEXT);
+        self.write_line("", theme::c_text());
     }
 
     pub fn echo_git(&mut self, cmd: &str) {
-        self.write("> ", theme::ACCENT);
-        self.write(&format!("git {cmd}"), theme::TEXT);
+        self.write("> ", theme::c_accent());
+        self.write(&format!("git {cmd}"), theme::c_text());
         self.new_line();
     }
 
     pub fn note(&mut self, text: &str, error: bool) {
-        self.write_line(text, if error { theme::RED } else { theme::FAINT });
+        self.write_line(text, if error { theme::c_red() } else { theme::c_faint() });
     }
 
     pub fn write_line(&mut self, text: &str, color: u32) {
@@ -155,7 +155,7 @@ impl Console {
         if s.is_empty() {
             return;
         }
-        let base = if is_err { theme::CONSOLE_STDERR } else { theme::TEXT };
+        let base = if is_err { theme::c_console_stderr() } else { theme::c_text() };
         let mut cur_color = base;
         let bytes: Vec<char> = s.chars().collect();
         let mut run = String::new();
@@ -231,22 +231,22 @@ impl Console {
 
     fn apply_sgr(body: &str, cur_color: &mut u32) {
         if body.is_empty() {
-            *cur_color = theme::TEXT;
+            *cur_color = theme::c_text();
             return;
         }
         for part in body.split(';') {
             let Ok(v) = part.parse::<i32>() else { continue };
             match v {
-                0 => *cur_color = theme::TEXT,
-                39 => *cur_color = theme::TEXT,
-                31 | 91 => *cur_color = theme::RED,
-                32 | 92 => *cur_color = theme::GREEN,
-                33 | 93 => *cur_color = theme::YELLOW,
-                34 | 94 => *cur_color = theme::ACCENT,
-                35 | 95 => *cur_color = theme::PURPLE,
-                36 | 96 => *cur_color = theme::CONSOLE_CYAN,
-                37 | 97 => *cur_color = theme::TEXT,
-                90 => *cur_color = theme::MUTED,
+                0 => *cur_color = theme::c_text(),
+                39 => *cur_color = theme::c_text(),
+                31 | 91 => *cur_color = theme::c_red(),
+                32 | 92 => *cur_color = theme::c_green(),
+                33 | 93 => *cur_color = theme::c_yellow(),
+                34 | 94 => *cur_color = theme::c_accent(),
+                35 | 95 => *cur_color = theme::c_purple(),
+                36 | 96 => *cur_color = theme::c_console_cyan(),
+                37 | 97 => *cur_color = theme::c_text(),
+                90 => *cur_color = theme::c_muted(),
                 _ => {}
             }
         }
@@ -281,7 +281,7 @@ impl Console {
                 let take = TRIM_CHUNK - removed;
                 let text = first.text();
                 let rest: String = text.chars().skip(take).collect();
-                *first = ConsoleLine { runs: vec![(rest, theme::TEXT)] };
+                *first = ConsoleLine { runs: vec![(rest, theme::c_text())] };
                 removed = TRIM_CHUNK;
             }
         }
@@ -331,7 +331,7 @@ impl Console {
             let _ = pipe.write_all(format!("{line}\r\n").as_bytes());
             let _ = pipe.flush();
             drop(guard);
-            self.write(&format!("\u{2192} {line}"), theme::FAINT);
+            self.write(&format!("\u{2192} {line}"), theme::c_faint());
             self.new_line();
         }
     }

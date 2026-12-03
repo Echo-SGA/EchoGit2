@@ -3,6 +3,31 @@
 All notable changes to EchoGit2 are documented here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+## [1.5.0] - 2026-12-03
+
+### Added
+
+- Full-text search in the built-in Git guide. Typing filters chapters by title,
+  caption and body text, highlights the first match and jumps to it. `Ctrl+F`
+  selects the query and `Up`/`Down` walk the results.
+- Settings window (`Ctrl+,` or the top-bar button) with vertical page navigation
+  on the left. **General** holds application behaviour and updates; **Appearance**
+  holds the four themes: Default, Freezing White, Blackout, and a Custom theme
+  with RGB sliders for every palette element. Changes apply immediately and are
+  saved with the window state.
+- Automatic updates from `https://github.com/Echo-SGA/EchoGit2/releases`. The
+  General page has an enable/disable switch, a current-version readout, manual
+  "Check for updates" and "Install" actions, and a link to the release page.
+  When enabled, release builds check on startup, download `EchoGit2.exe`, swap
+  it in and restart automatically.
+- The command index chapter now lists the remaining Git commands in both
+  languages instead of showing an empty body.
+- Releases now include a `EchoGit2-<version>.zip` archive for manual downloads.
+  The standalone `EchoGit2.exe` asset is still published because the built-in
+  updater downloads that file directly.
+
 ## [1.4.1] - 2026-12-02
 
 ### Added
@@ -165,6 +190,7 @@ self-contained executable.
 - Welcome screen with recent repositories and drag-and-drop.
 - Window size, splitter position and last repository persistence.
 
+[1.5.0]: https://github.com/Echo-SGA/EchoGit2/compare/v1.4.1...v1.5.0
 [1.4.1]: https://github.com/Echo-SGA/EchoGit2/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/Echo-SGA/EchoGit2/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/Echo-SGA/EchoGit2/compare/v1.2.2...v1.3.0

@@ -18,8 +18,19 @@ try {
     if ($code -ne 0) { throw "cargo build failed with exit code $code" }
     $dist = Join-Path $root 'dist'
     New-Item -ItemType Directory -Force $dist | Out-Null
-    Copy-Item (Join-Path $root 'target\release\echogit.exe') (Join-Path $dist 'EchoGit2.exe') -Force
-    Write-Host "Built $dist\EchoGit2.exe"
+    $exe = Join-Path $dist 'EchoGit2.exe'
+    Copy-Item (Join-Path $root 'target\release\echogit.exe') $exe -Force
+
+    $cargo = Get-Content (Join-Path $root 'Cargo.toml') -Encoding UTF8
+    $m = [regex]::Match(($cargo -join "`n"), '(?m)^version\s*=\s*"([^"]+)"')
+    if (-not $m.Success) { throw "Could not read version from Cargo.toml" }
+    $version = $m.Groups[1].Value
+    $zip = Join-Path $dist "EchoGit2-$version.zip"
+    if (Test-Path $zip) { Remove-Item $zip -Force }
+    Compress-Archive -Path $exe -DestinationPath $zip -CompressionLevel Optimal
+
+    Write-Host "Built $exe"
+    Write-Host "Built $zip"
 }
 finally {
     Pop-Location

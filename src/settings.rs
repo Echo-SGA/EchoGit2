@@ -3,8 +3,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::theme::{Palette, ThemeKind, ThemeRole};
+
 pub const NAME: &str = "EchoGit2";
-pub const VERSION: &str = "1.4.1";
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const TAGLINE: &str = "A fast, friendly Git client \u{2014} no installs, no fuss.";
 
 pub fn title() -> String {
@@ -46,6 +48,9 @@ pub struct Settings {
     pub split: Option<i32>,
     pub help_lang: String,
     pub last_repo: Option<String>,
+    pub theme: ThemeKind,
+    pub custom_theme: Palette,
+    pub auto_update: bool,
 }
 
 impl Default for Settings {
@@ -57,6 +62,9 @@ impl Default for Settings {
             split: None,
             help_lang: String::new(),
             last_repo: None,
+            theme: ThemeKind::Default,
+            custom_theme: Palette::DEFAULT,
+            auto_update: true,
         }
     }
 }
@@ -67,6 +75,14 @@ fn settings_file() -> PathBuf {
 
 fn recent_file() -> PathBuf {
     data_dir().join("recent.txt")
+}
+
+fn parse_hex(value: &str) -> Option<u32> {
+    let value = value.trim().trim_start_matches('#');
+    if value.len() != 6 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(value, 16).ok()
 }
 
 pub fn load_settings() -> Settings {
@@ -104,29 +120,58 @@ pub fn load_settings() -> Settings {
                     s.help_lang = v.to_string();
                 }
             }
+            "theme" => {
+                if let Some(theme) = ThemeKind::from_key(v) {
+                    s.theme = theme;
+                }
+            }
+            "autoUpdate" => s.auto_update = v != "0",
             "lastRepo" => {
                 let p = v.to_string();
                 if !p.is_empty() && Path::new(&p).is_dir() {
                     s.last_repo = Some(p);
                 }
             }
-            _ => {}
+            _ => {
+                if let Some(role_key) = k.strip_prefix("custom.") {
+                    if let (Some(role), Some(color)) =
+                        (ThemeRole::from_key(role_key), parse_hex(v))
+                    {
+                        role.set(&mut s.custom_theme, color);
+                    }
+                }
+            }
         }
     }
     s
 }
 
-pub fn save_settings(last_repo: Option<&str>, width: f32, height: f32, maximized: bool, split: i32, help_lang: &str) {
+pub fn save_settings(
+    last_repo: Option<&str>,
+    width: f32,
+    height: f32,
+    maximized: bool,
+    split: i32,
+    help_lang: &str,
+    theme: ThemeKind,
+    custom_theme: &Palette,
+    auto_update: bool,
+) {
     ensure_data_dir();
-    let text = format!(
-        "lastRepo={}\nw={}\nh={}\nmax={}\nsplit={}\nhelpLang={}\n",
+    let mut text = format!(
+        "lastRepo={}\nw={}\nh={}\nmax={}\nsplit={}\nhelpLang={}\ntheme={}\nautoUpdate={}\n",
         last_repo.unwrap_or(""),
         width.round() as i32,
         height.round() as i32,
         if maximized { "1" } else { "0" },
         split,
-        help_lang
+        help_lang,
+        theme.key(),
+        if auto_update { "1" } else { "0" }
     );
+    for role in ThemeRole::ALL {
+        text.push_str(&format!("custom.{}={:06x}\n", role.key(), role.get(custom_theme)));
+    }
     let _ = fs::write(settings_file(), text);
 }
 

@@ -18,6 +18,7 @@ use crate::help::{self, Style, Visual};
 use crate::settings;
 use crate::suggest;
 use crate::theme;
+use crate::update;
 
 // ---------------------------------------------------------------- change items
 
@@ -80,9 +81,9 @@ fn diff_classification_matches_original_rules() {
     assert_eq!(diff::classify("Binary files a/x and b/x differ"), DiffKind::Meta);
     assert_eq!(diff::classify(" plain context"), DiffKind::Text);
 
-    assert_eq!(DiffKind::Added.color(), theme::GREEN);
-    assert_eq!(DiffKind::Removed.color(), theme::RED);
-    assert_eq!(DiffKind::Hunk.color(), theme::ACCENT);
+    assert_eq!(DiffKind::Added.color(), theme::c_green());
+    assert_eq!(DiffKind::Removed.color(), theme::c_red());
+    assert_eq!(DiffKind::Hunk.color(), theme::c_accent());
 }
 
 #[test]
@@ -141,7 +142,7 @@ fn console_plain_text_and_newlines() {
     c.apply_chunk("hello", false);
     assert_eq!(c.lines.len(), 1);
     assert_eq!(c.lines[0].text(), "hello");
-    assert_eq!(c.lines[0].runs[0].1, theme::TEXT);
+    assert_eq!(c.lines[0].runs[0].1, theme::c_text());
 
     c.apply_chunk(" world\nsecond", false);
     assert_eq!(c.lines.len(), 2);
@@ -155,9 +156,9 @@ fn console_ansi_colors_and_reset() {
     c.apply_chunk("plain \x1b[31mred\x1b[0m \x1b[32mgreen\x1b[0m", false);
     assert_eq!(c.lines[0].text(), "plain red green");
     let runs = &c.lines[0].runs;
-    assert!(runs.iter().any(|(t, col)| t == "red" && *col == theme::RED));
-    assert!(runs.iter().any(|(t, col)| t == "green" && *col == theme::GREEN));
-    assert!(runs.iter().any(|(t, col)| t == "plain " && *col == theme::TEXT));
+    assert!(runs.iter().any(|(t, col)| t == "red" && *col == theme::c_red()));
+    assert!(runs.iter().any(|(t, col)| t == "green" && *col == theme::c_green()));
+    assert!(runs.iter().any(|(t, col)| t == "plain " && *col == theme::c_text()));
 }
 
 #[test]
@@ -182,7 +183,7 @@ fn console_backspace_and_stderr_base_color() {
 
     let mut err = Console::default();
     err.apply_chunk("bad", true);
-    assert_eq!(err.lines[0].runs[0].1, theme::CONSOLE_STDERR);
+    assert_eq!(err.lines[0].runs[0].1, theme::c_console_stderr());
 }
 
 #[test]
@@ -350,6 +351,42 @@ fn settings_defaults_are_empty() {
     assert_eq!(s.split, None);
     assert!(s.help_lang.is_empty());
     assert_eq!(s.last_repo, None);
+    assert_eq!(s.theme, theme::ThemeKind::Default);
+    assert_eq!(s.custom_theme, theme::Palette::DEFAULT);
+    assert!(s.auto_update);
+}
+
+#[test]
+fn themes_and_roles_round_trip() {
+    for kind in theme::ThemeKind::ALL {
+        assert_eq!(theme::ThemeKind::from_key(kind.key()), Some(kind));
+    }
+    for role in theme::ThemeRole::ALL {
+        assert_eq!(theme::ThemeRole::from_key(role.key()), Some(*role));
+        let mut palette = theme::Palette::DEFAULT;
+        role.set(&mut palette, 0x123456);
+        assert_eq!(role.get(&palette), 0x123456);
+    }
+    assert_eq!(
+        theme::Palette::for_theme(theme::ThemeKind::Blackout, theme::Palette::DEFAULT),
+        theme::Palette::BLACKOUT
+    );
+    assert_eq!(
+        theme::Palette::for_theme(theme::ThemeKind::Custom, theme::Palette::FREEZING_WHITE),
+        theme::Palette::FREEZING_WHITE
+    );
+}
+
+#[test]
+fn update_version_comparison_handles_common_forms() {
+    assert!(update::is_newer("1.10.0", "1.9.9"));
+    assert!(update::is_newer("2.0.0", "1.99.99"));
+    assert!(update::is_newer("1.4.2", "1.4.1"));
+    assert!(update::is_newer("v1.5.0", "1.4.1"));
+    assert!(update::is_newer("1.4.1.1", "1.4.1"));
+    assert!(!update::is_newer("1.4.1", "1.4.1"));
+    assert!(!update::is_newer("1.4.0", "1.4.1"));
+    assert!(!update::is_newer("0.9.0", "1.0.0"));
 }
 
 // ---------------------------------------------------------------- help data
@@ -369,11 +406,9 @@ fn help_guide_has_all_chapters_in_both_languages() {
         assert!(!b.title.is_empty());
         assert!(!a.caption.is_empty());
         assert!(!b.caption.is_empty());
-        // Chapter 17 (command index) intentionally has no body text; every
-        // other chapter must have some, and both languages stay in sync.
-        if a.blocks.is_empty() {
-            assert_eq!(a.number, 17);
-        }
+        // Every chapter must have some body text, and both languages stay in sync.
+        assert!(!a.blocks.is_empty(), "chapter {} has no body", a.number);
+        assert!(!b.blocks.is_empty(), "chapter {} has no body", b.number);
         assert_eq!(a.blocks.len(), b.blocks.len(), "chapter {} block count", a.number);
     }
 
@@ -381,6 +416,31 @@ fn help_guide_has_all_chapters_in_both_languages() {
     let ru_blocks: usize = ru.iter().map(|c| c.blocks.len()).sum();
     assert_eq!(en_blocks, ru_blocks);
     assert!(en_blocks > 100);
+}
+
+#[test]
+fn help_search_is_case_insensitive_and_matches_all_words() {
+    assert!(help::matches_query("git push origin main", "PUSH"));
+    assert!(help::matches_query("git push origin main", "git push"));
+    assert!(!help::matches_query("git push origin main", "git pull"));
+    assert!(help::matches_query("Ветки и слияния", "ВЕТКИ"));
+    assert!(help::matches_query("anything", "  "));
+}
+
+#[test]
+fn help_search_finds_chapters_and_first_block() {
+    let chapters = help::help_data::ENGLISH;
+    assert_eq!(help::matching_chapters(chapters, "worktree"), vec![17]);
+    assert!(help::chapter_match_count(&chapters[17], "worktree") >= 1);
+    assert!(help::first_matching_block(&chapters[17], "worktree").is_some());
+
+    let hits = help::matching_chapters(chapters, "push");
+    assert!(hits.contains(&16));
+    assert!(!hits.contains(&17));
+    assert_eq!(help::matching_chapters(chapters, "").len(), chapters.len());
+
+    let ru = help::help_data::RUSSIAN;
+    assert!(help::matching_chapters(ru, "ВЕТКИ").contains(&6));
 }
 
 #[test]

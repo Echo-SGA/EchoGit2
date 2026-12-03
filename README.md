@@ -1,9 +1,14 @@
 # EchoGit2
 
-**Version 1.4.1** - a fast, friendly, dark-themed Git client for Windows with a
+**Version 1.5.0** - a fast, friendly, dark-themed Git client for Windows with a
 real interactive Git console.
 
 See [CHANGELOG.md](CHANGELOG.md) for release notes and the history of changes.
+
+Download the latest `EchoGit2-<version>.zip` from the
+[releases page](https://github.com/Echo-SGA/EchoGit2/releases), unpack
+`EchoGit2.exe`, and run it. The standalone `EchoGit2.exe` asset is also
+published there because the built-in updater downloads that file directly.
 
 EchoGit2 is a single small executable that runs out of the box: no installer, no
 runtime to download, no Electron, no browser engine. It is written in Rust on
@@ -55,11 +60,17 @@ in the repository's git history.
 - Quick commands and one-click copy.
 
 ### Guide and settings
-- Built-in bilingual Git guide (EN/RU) with 18 chapters and hand-drawn
-  diagrams.
-- Recent repositories, window size and last repository persisted to
-  `%APPDATA%\EchoGit2`.
-- Light/dark-free by design: one carefully tuned dark theme.
+- Built-in bilingual Git guide (EN/RU) with full-text search, 18 chapters and
+  hand-drawn diagrams.
+- Settings window with pages down the left: **General** (application behaviour
+  and updates) and **Appearance** (themes and palette).
+- Four themes: **Default**, **Freezing White**, **Blackout**, and a custom theme
+  where every palette element can be given any RGB colour.
+- Optional automatic updates from the project's GitHub releases. EchoGit2 checks
+  on startup, downloads the new single-file executable, swaps it in and
+  restarts; you can also check and install by hand from General.
+- Recent repositories, window size, theme, automatic-update choice and last
+  repository persisted to `%APPDATA%\EchoGit2`.
 
 ## Requirements
 
@@ -82,7 +93,8 @@ cargo build --release
 ```
 
 The binary is `target\release\echogit.exe`. `build.ps1` (or `build.bat`) wraps
-the same steps and copies the result to `dist\EchoGit2.exe`.
+the same steps, copies the result to `dist\EchoGit2.exe`, and packs
+`dist\EchoGit2-<version>.zip` for releases.
 
 ## Tests
 
@@ -110,15 +122,19 @@ It covers the basic functions end to end:
 - **console** — ANSI SGR colours, `\r`/`\n` handling, backspace, stderr colour,
   history navigation.
 - **suggestions** — prefix matching, shell metacharacter handling.
-- **settings** — path helpers and defaults.
-- **guide data** — all 18 chapters in both languages, numbering, captions and
-  every diagram variant.
+- **settings** — path helpers, defaults, auto-update flag and theme/custom-palette
+  round-trips.
+- **updates** — semantic version comparison used to detect newer GitHub releases.
+- **guide data** — all 18 chapters in both languages, numbering, captions,
+  search matching and every diagram variant.
 
 ## Layout
 
 | Module | Responsibility |
 | --- | --- |
-| `src/theme.rs` | palette and type scale |
+| `src/theme.rs` | runtime themes, palette and type scale |
+| `src/preferences.rs` | settings window, page navigation and custom palette editor |
+| `src/update.rs` | GitHub release checks and self updater |
 | `src/ui.rs` | buttons, checkbox, text fields, scrollbars, app logo |
 | `src/git.rs` | git subprocess layer and status/log parsing |
 | `src/diff.rs` | diff line classification |
@@ -136,10 +152,12 @@ Russian chapters are identical to the C# version.
 
 ## Keyboard
 
-`Ctrl+O` open repository · `F1` help · `F5` refresh · `Ctrl+Enter` commit ·
-`Ctrl+1/2/3` Diff/History/Console · `Ctrl+L` console input ·
+`Ctrl+O` open repository · `Ctrl+,` settings · `F1` help · `F5` refresh ·
+`Ctrl+Enter` commit · `Ctrl+1/2/3` Diff/History/Console · `Ctrl+L` console input ·
 `Up`/`Down` console history · `Ctrl+C` stop a running command · `Esc` close a
-dialog/menu. In the resolver: `Ctrl+S` / `Ctrl+Enter` save, `Esc` cancel.
+dialog/menu. In the guide: type to search, `Ctrl+F` select the query,
+`Up`/`Down` change chapters, `Esc` clear the search or close the window. In the
+resolver: `Ctrl+S` / `Ctrl+Enter` save, `Esc` cancel.
 
 ## Notes
 

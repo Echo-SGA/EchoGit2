@@ -499,20 +499,20 @@ impl BranchInspector {
             .flex()
             .items_center()
             .gap(px(10.0))
-            .bg(rgb(SURFACE))
+            .bg(rgb(c_surface()))
             .border_b_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(c_border()))
             .child(
                 div()
                     .font_family(UI_SEMI_FAMILY)
                     .text_size(UI_TITLE)
-                    .text_color(rgb(TEXT))
+                    .text_color(rgb(c_text()))
                     .child("Branch inspector"),
             )
             .child(
                 div()
                     .text_size(UI_SMALL)
-                    .text_color(rgb(FAINT))
+                    .text_color(rgb(c_faint()))
                     .child(format!(
                         "{} branches  \u{00b7}  {} yours",
                         total, mine_count
@@ -545,20 +545,20 @@ impl BranchInspector {
             .flex()
             .items_center()
             .rounded(px(5.0))
-            .bg(rgb(SURFACE2))
+            .bg(rgb(c_surface2()))
             .border_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(c_border()))
             .when(self.query.text.is_empty(), |d| {
                 d.child(
                     div()
                         .absolute()
                         .left(px(9.0))
                         .text_size(UI)
-                        .text_color(rgb(FAINT))
+                        .text_color(rgb(c_faint()))
                         .child("Search branches\u{2026}"),
                 )
             })
-            .child(edit_line(&self.query, "", true, UI_FAMILY, UI, TEXT))
+            .child(edit_line(&self.query, "", true, UI_FAMILY, UI, c_text()))
     }
 
     fn toolbar_view(&self, cx: &mut Context<Self>) -> Div {
@@ -569,7 +569,7 @@ impl BranchInspector {
             .flex()
             .items_center()
             .gap(px(8.0))
-            .bg(rgb(BG))
+            .bg(rgb(c_bg()))
             .child(
                 div()
                     .flex_none()
@@ -587,7 +587,7 @@ impl BranchInspector {
                     .flex()
                     .items_center()
                     .justify_end()
-                    .when(self.loading, |d| d.child(loading_dots(3.0, ACCENT))),
+                    .when(self.loading, |d| d.child(loading_dots(3.0, c_accent()))),
             )
             .child(self.author_button(cx))
             .child(
@@ -689,7 +689,7 @@ impl BranchInspector {
             .min_h_0()
             .w_full()
             .overflow_hidden()
-            .bg(rgb(SURFACE))
+            .bg(rgb(c_surface()))
             .on_scroll_wheel(cx.listener(|this, ev: &ScrollWheelEvent, _, cx| {
                 let dy = f32::from(ev.delta.pixel_delta(px(ROW_H)).y);
                 let maxs = this.max_scroll();
@@ -710,7 +710,7 @@ impl BranchInspector {
                     .items_center()
                     .justify_center()
                     .text_size(UI)
-                    .text_color(rgb(FAINT))
+                    .text_color(rgb(c_faint()))
                     .child(if self.branches.is_empty() {
                         "No branches found"
                     } else {
@@ -760,9 +760,9 @@ impl BranchInspector {
             .gap(px(2.0))
             .pl(px(16.0))
             .pr(px(20.0))
-            .when(selected, |d| d.bg(rgb(SELECTION)))
-            .when(!selected && mine, |d| d.bg(rgb(mix(SURFACE, ACCENT, 0.06))))
-            .when(!selected, |d| d.hover(|s| s.bg(rgb(SURFACE2))))
+            .when(selected, |d| d.bg(rgb(c_selection())))
+            .when(!selected && mine, |d| d.bg(rgb(mix(c_surface(), c_accent(), 0.06))))
+            .when(!selected, |d| d.hover(|s| s.bg(rgb(c_surface2()))))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
@@ -789,12 +789,12 @@ impl BranchInspector {
                             .text_ellipsis()
                             .font_family(UI_SEMI_FAMILY)
                             .text_size(UI)
-                            .text_color(rgb(if is_current { ACCENT } else { TEXT }))
+                            .text_color(rgb(if is_current { c_accent() } else { c_text() }))
                             .child(name),
                     )
-                    .when(is_current, |d| d.child(chip("current", ACCENT)))
-                    .when(is_remote, |d| d.child(chip("remote", MUTED)))
-                    .when(mine, |d| d.child(chip("you", ACCENT))),
+                    .when(is_current, |d| d.child(chip("current", c_accent())))
+                    .when(is_remote, |d| d.child(chip("remote", c_muted())))
+                    .when(mine, |d| d.child(chip("you", c_accent()))),
             )
             .child(
                 div()
@@ -803,7 +803,7 @@ impl BranchInspector {
                     .gap(px(8.0))
                     .w_full()
                     .text_size(UI_SMALL)
-                    .text_color(rgb(FAINT))
+                    .text_color(rgb(c_faint()))
                     .child(
                         div()
                             .flex_none()
@@ -820,15 +820,15 @@ impl BranchInspector {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(c_muted()))
                             .child(subject),
                     ),
             );
 
         if is_current {
-            row = row.child(accent_bar(ACCENT));
+            row = row.child(accent_bar(c_accent()));
         } else if mine {
-            row = row.child(accent_bar(ACCENT_DEEP));
+            row = row.child(accent_bar(c_accent_deep()));
         }
         row
     }
@@ -841,13 +841,13 @@ impl BranchInspector {
             .flex()
             .items_center()
             .justify_between()
-            .bg(rgb(BG))
+            .bg(rgb(c_bg()))
             .border_t_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(c_border()))
             .child(
                 div()
                     .text_size(UI_SMALL)
-                    .text_color(rgb(FAINT))
+                    .text_color(rgb(c_faint()))
                     .child(match active_author {
                         Some(author) => format!(
                             "{} of {} shown  \u{00b7}  author: {}",
@@ -861,7 +861,7 @@ impl BranchInspector {
             .child(
                 div()
                     .text_size(UI_SMALL)
-                    .text_color(rgb(FAINT))
+                    .text_color(rgb(c_faint()))
                     .child("Double-click or Enter to switch  \u{00b7}  Esc closes"),
             )
     }
@@ -892,7 +892,7 @@ impl BranchInspector {
                     .items_center()
                     .font_family(UI_SEMI_FAMILY)
                     .text_size(px(9.0))
-                    .text_color(rgb(FAINT))
+                    .text_color(rgb(c_faint()))
                     .child("FILTER BY AUTHOR"),
             )
             .child(self.author_all_row(cx));
@@ -910,9 +910,9 @@ impl BranchInspector {
             .h(px(view_h))
             .overflow_hidden()
             .rounded(px(6.0))
-            .bg(rgb(SURFACE2))
+            .bg(rgb(c_surface2()))
             .border_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(c_border()))
             .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| {
                 cx.stop_propagation();
             }))
@@ -938,8 +938,8 @@ impl BranchInspector {
             .flex()
             .items_center()
             .gap(px(8.0))
-            .when(all_active, |d| d.bg(rgb(SURFACE3)))
-            .hover(|s| s.bg(rgb(SURFACE3)))
+            .when(all_active, |d| d.bg(rgb(c_surface3())))
+            .hover(|s| s.bg(rgb(c_surface3())))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
                 this.filter_author = None;
                 this.author_menu = false;
@@ -951,13 +951,13 @@ impl BranchInspector {
             .child(
                 div()
                     .flex_1()
-                    .when(all_active, |d| d.text_color(rgb(ACCENT)))
+                    .when(all_active, |d| d.text_color(rgb(c_accent())))
                     .child("All authors"),
             )
             .child(
                 div()
                     .text_size(UI_SMALL)
-                    .text_color(rgb(FAINT))
+                    .text_color(rgb(c_faint()))
                     .child(self.branches.len().to_string()),
             )
     }
@@ -976,8 +976,8 @@ impl BranchInspector {
             .flex()
             .items_center()
             .gap(px(8.0))
-            .when(active, |d| d.bg(rgb(SURFACE3)))
-            .hover(|s| s.bg(rgb(SURFACE3)))
+            .when(active, |d| d.bg(rgb(c_surface3())))
+            .hover(|s| s.bg(rgb(c_surface3())))
             .on_mouse_up(MouseButton::Left, cx.listener(move |this, _, _, cx| {
                 this.filter_author = Some(chosen.clone());
                 this.author_menu = false;
@@ -993,15 +993,15 @@ impl BranchInspector {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .when(active, |d| d.text_color(rgb(ACCENT)))
+                    .when(active, |d| d.text_color(rgb(c_accent())))
                     .child(label),
             )
-            .when(mine, |d| d.child(chip("you", ACCENT)))
+            .when(mine, |d| d.child(chip("you", c_accent())))
             .child(
                 div()
                     .flex_none()
                     .text_size(UI_SMALL)
-                    .text_color(rgb(FAINT))
+                    .text_color(rgb(c_faint()))
                     .child(entry.count.to_string()),
             )
     }
@@ -1026,7 +1026,7 @@ impl BranchInspector {
                 }
                 let x = f32::from(bounds.origin.x) + f32::from(bounds.size.width) - 8.0;
                 let y = f32::from(bounds.origin.y) + 4.0 + geometry.thumb_offset;
-                let color = if hot { mix(BORDER, TEXT, 0.35) } else { BORDER };
+                let color = if hot { mix(c_border(), c_text(), 0.35) } else { c_border() };
                 window.paint_quad(PaintQuad {
                     bounds: Bounds {
                         origin: point(px(x), px(y)),
@@ -1128,8 +1128,8 @@ impl Render for BranchInspector {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(BG))
-            .text_color(rgb(TEXT))
+            .bg(rgb(c_bg()))
+            .text_color(rgb(c_text()))
             .font_family(UI_FAMILY)
             .text_size(UI)
             .track_focus(&self.focus_handle)

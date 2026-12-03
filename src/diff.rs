@@ -15,12 +15,12 @@ pub enum DiffKind {
 impl DiffKind {
     pub fn color(self) -> u32 {
         match self {
-            DiffKind::Text => theme::TEXT,
-            DiffKind::Added => theme::GREEN,
-            DiffKind::Removed => theme::RED,
-            DiffKind::Hunk => theme::ACCENT,
-            DiffKind::Meta => theme::MUTED,
-            DiffKind::Commit => theme::YELLOW,
+            DiffKind::Text => theme::c_text(),
+            DiffKind::Added => theme::c_green(),
+            DiffKind::Removed => theme::c_red(),
+            DiffKind::Hunk => theme::c_accent(),
+            DiffKind::Meta => theme::c_muted(),
+            DiffKind::Commit => theme::c_yellow(),
         }
     }
 }

@@ -521,14 +521,14 @@ impl LineKind {
     /// (text color, background) like the RTF color/background pair.
     pub fn colors(self) -> (u32, Option<u32>) {
         match self {
-            LineKind::Plain => (theme::TEXT, None),
-            LineKind::Current => (theme::TEXT, Some(theme::CONFLICT_CURRENT_BG)),
-            LineKind::Base => (theme::MUTED, Some(theme::CONFLICT_BASE_BG)),
-            LineKind::Incoming => (theme::TEXT, Some(theme::CONFLICT_INCOMING_BG)),
-            LineKind::OpenMarker => (theme::FAINT, Some(theme::CONFLICT_CURRENT_BG)),
-            LineKind::BaseMarker => (theme::FAINT, Some(theme::CONFLICT_BASE_BG)),
-            LineKind::SepMarker | LineKind::CloseMarker => (theme::FAINT, Some(theme::CONFLICT_INCOMING_BG)),
-            LineKind::Info => (theme::MUTED, None),
+            LineKind::Plain => (theme::c_text(), None),
+            LineKind::Current => (theme::c_text(), Some(theme::c_conflict_current_bg())),
+            LineKind::Base => (theme::c_muted(), Some(theme::c_conflict_base_bg())),
+            LineKind::Incoming => (theme::c_text(), Some(theme::c_conflict_incoming_bg())),
+            LineKind::OpenMarker => (theme::c_faint(), Some(theme::c_conflict_current_bg())),
+            LineKind::BaseMarker => (theme::c_faint(), Some(theme::c_conflict_base_bg())),
+            LineKind::SepMarker | LineKind::CloseMarker => (theme::c_faint(), Some(theme::c_conflict_incoming_bg())),
+            LineKind::Info => (theme::c_muted(), None),
         }
     }
 }

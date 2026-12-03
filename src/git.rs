@@ -1,4 +1,4 @@
-﻿//! The git subprocess layer, ported from `src/Git.cs`.
+//! The git subprocess layer, ported from `src/Git.cs`.
 
 use std::collections::HashSet;
 use std::io::Write;

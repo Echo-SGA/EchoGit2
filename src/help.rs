@@ -64,6 +64,8 @@ pub struct HelpView {
     pub current: usize,
     pub body_scroll: ScrollHandle,
     pub main: Option<WeakEntity<crate::app::EchoApp>>,
+    search: TextEdit,
+    focus_handle: FocusHandle,
 }
 
 impl HelpView {
@@ -71,11 +73,20 @@ impl HelpView {
         language: String,
         main: Option<WeakEntity<crate::app::EchoApp>>,
         window: &mut Window,
-        _cx: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) -> Self {
         let language = if language == "ru" { "ru".to_string() } else { "en".to_string() };
         window.set_window_title(&help_title(language == "ru"));
-        Self { language, current: 0, body_scroll: ScrollHandle::new(), main }
+        let view = Self {
+            language,
+            current: 0,
+            body_scroll: ScrollHandle::new(),
+            main,
+            search: TextEdit::default(),
+            focus_handle: cx.focus_handle(),
+        };
+        window.focus(&view.focus_handle, cx);
+        view
     }
 
     fn chapters(&self) -> &'static [Chapter] {
@@ -89,10 +100,145 @@ impl HelpView {
     fn set_language(&mut self, lang: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.language = lang.to_string();
         self.current = 0;
+        self.search.clear();
+        self.body_scroll = ScrollHandle::new();
         window.set_window_title(&help_title(lang == "ru"));
+        window.focus(&self.focus_handle, cx);
         if let Some(main) = &self.main {
             let _ = main.update(cx, |app, _cx| app.help_lang = lang.to_string());
         }
+    }
+
+    fn search_query(&self) -> String {
+        self.search.text.trim().to_string()
+    }
+
+    fn scroll_to_search_match(&self, query: &str) {
+        if query.is_empty() {
+            return;
+        }
+        let Some(chapter) = self.chapters().get(self.current) else { return };
+        let first = first_matching_block(chapter, query).unwrap_or(0);
+        self.body_scroll.scroll_to_top_of_item(first);
+    }
+
+    fn apply_search(&mut self) {
+        let query = self.search_query();
+        if query.is_empty() {
+            self.body_scroll = ScrollHandle::new();
+            return;
+        }
+        let matches = matching_chapters(self.chapters(), &query);
+        if !matches.is_empty() && !matches.contains(&self.current) {
+            self.current = matches[0];
+            self.body_scroll = ScrollHandle::new();
+        }
+        self.scroll_to_search_match(&query);
+    }
+
+    fn step_chapter(&mut self, delta: i32, cx: &mut Context<Self>) {
+        let visible = matching_chapters(self.chapters(), &self.search_query());
+        if visible.is_empty() {
+            return;
+        }
+        let pos = visible.iter().position(|&i| i == self.current);
+        let next = match pos {
+            Some(pos) => (pos as i32 + delta).clamp(0, visible.len() as i32 - 1) as usize,
+            None if delta < 0 => visible.len() - 1,
+            None => 0,
+        };
+        let target = visible[next];
+        if target == self.current {
+            return;
+        }
+        self.current = target;
+        self.body_scroll = ScrollHandle::new();
+        self.scroll_to_search_match(&self.search_query());
+        cx.notify();
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let ks = &event.keystroke;
+        let key = ks.key.as_str();
+        if ks.modifiers.control && key == "f" {
+            self.search.select_all();
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+            return;
+        }
+        match key {
+            "escape" => {
+                if self.search.text.is_empty() {
+                    window.remove_window();
+                } else {
+                    self.search.clear();
+                    self.body_scroll = ScrollHandle::new();
+                    cx.notify();
+                }
+            }
+            "up" => self.step_chapter(-1, cx),
+            "down" => self.step_chapter(1, cx),
+            _ => {
+                let before = self.search.text.clone();
+                TextEdit::edit_key_pub(&mut self.search, ks, cx);
+                if before != self.search.text {
+                    self.apply_search();
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    fn search_box(&self, ru: bool, cx: &mut Context<Self>) -> Div {
+        let active = !self.search.text.is_empty();
+        div()
+            .relative()
+            .w_full()
+            .h(px(30.0))
+            .flex_none()
+            .px(px(9.0))
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .rounded(px(5.0))
+            .bg(rgb(c_surface2()))
+            .border_1()
+            .border_color(rgb(if active { c_accent_deep() } else { c_border() }))
+            .when(!active, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .left(px(9.0))
+                        .text_size(UI)
+                        .text_color(rgb(c_faint()))
+                        .child(if ru { "Поиск по справке…" } else { "Search the guide…" }),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .child(edit_line(&self.search, "", true, UI_FAMILY, UI, c_text())),
+            )
+            .when(active, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .w(px(16.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(UI_SMALL)
+                        .text_color(rgb(c_faint()))
+                        .hover(|s| s.text_color(rgb(c_text())))
+                        .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                            this.search.clear();
+                            this.body_scroll = ScrollHandle::new();
+                            cx.notify();
+                        }))
+                        .child("\u{00d7}"),
+                )
+            })
     }
 
     fn body_block(&self, block: &Block) -> Div {
@@ -102,7 +248,7 @@ impl HelpView {
                 .pb(px(8.0))
                 .font_family(UI_SEMI_FAMILY)
                 .text_size(HELP_H1)
-                .text_color(rgb(ACCENT))
+                .text_color(rgb(c_accent()))
                 .child(block.text),
             Style::H2 => div()
                 .w_full()
@@ -110,20 +256,20 @@ impl HelpView {
                 .pb(px(4.0))
                 .font_family(UI_SEMI_FAMILY)
                 .text_size(HELP_H2)
-                .text_color(rgb(TEXT))
+                .text_color(rgb(c_text()))
                 .child(block.text),
             Style::P => div()
                 .w_full()
                 .pb(px(6.0))
                 .text_size(HELP_BODY)
-                .text_color(rgb(TEXT))
+                .text_color(rgb(c_text()))
                 .line_height(px(20.0))
                 .child(block.text),
             Style::M => div()
                 .w_full()
                 .pb(px(5.0))
                 .text_size(HELP_SMALL)
-                .text_color(rgb(MUTED))
+                .text_color(rgb(c_muted()))
                 .line_height(px(18.7))
                 .child(block.text),
             Style::Bul => div()
@@ -133,8 +279,8 @@ impl HelpView {
                 .text_size(HELP_BODY)
                 .line_height(px(20.0))
                 .flex()
-                .text_color(rgb(TEXT))
-                .child(div().w(px(18.0)).flex_none().text_color(rgb(ACCENT)).child("\u{2022}"))
+                .text_color(rgb(c_text()))
+                .child(div().w(px(18.0)).flex_none().text_color(rgb(c_accent())).child("\u{2022}"))
                 .child(div().flex_1().min_w(px(0.0)).child(block.text)),
             Style::Code => {
                 let normalized = block.text.replace("\r\n", "\n");
@@ -144,7 +290,7 @@ impl HelpView {
                     .pb(px(4.0))
                     .font_family(MONO_FAMILY)
                     .text_size(HELP_CODE)
-                    .text_color(rgb(GREEN))
+                    .text_color(rgb(c_green()))
                     .line_height(px(17.3))
                     .flex()
                     .flex_col();
@@ -158,7 +304,7 @@ impl HelpView {
                 .pl(px(9.0))
                 .pb(px(7.0))
                 .text_size(HELP_SMALL)
-                .text_color(rgb(YELLOW))
+                .text_color(rgb(c_yellow()))
                 .line_height(px(20.0))
                 .child(block.text),
             Style::Warn => div()
@@ -166,7 +312,7 @@ impl HelpView {
                 .pl(px(9.0))
                 .pb(px(7.0))
                 .text_size(HELP_SMALL)
-                .text_color(rgb(RED))
+                .text_color(rgb(c_red()))
                 .line_height(px(20.0))
                 .child(block.text),
             Style::Think => div()
@@ -174,7 +320,7 @@ impl HelpView {
                 .pl(px(9.0))
                 .pb(px(7.0))
                 .text_size(HELP_SMALL)
-                .text_color(rgb(PURPLE))
+                .text_color(rgb(c_purple()))
                 .line_height(px(20.0))
                 .child(block.text),
             Style::Spacer => div().h(px(8.0)).w_full(),
@@ -186,14 +332,64 @@ fn help_title(ru: bool) -> String {
     format!("{} - {}", if ru { "Справка по Git" } else { "Git guide" }, crate::settings::NAME)
 }
 
+/// Case-insensitive search where every word in the query must occur.
+pub(crate) fn matches_query(text: &str, query: &str) -> bool {
+    let query = query.trim();
+    if query.is_empty() {
+        return true;
+    }
+    let text = text.to_lowercase();
+    query.split_whitespace().all(|term| text.contains(&term.to_lowercase()))
+}
+
+pub(crate) fn chapter_match_count(chapter: &Chapter, query: &str) -> usize {
+    if query.trim().is_empty() {
+        return chapter.blocks.len();
+    }
+    let mut count = 0;
+    if matches_query(chapter.title, query) {
+        count += 1;
+    }
+    if matches_query(chapter.caption, query) {
+        count += 1;
+    }
+    count + chapter.blocks.iter().filter(|block| matches_query(block.text, query)).count()
+}
+
+pub(crate) fn matching_chapters(chapters: &[Chapter], query: &str) -> Vec<usize> {
+    if query.trim().is_empty() {
+        return (0..chapters.len()).collect();
+    }
+    chapters
+        .iter()
+        .enumerate()
+        .filter(|(_, chapter)| chapter_match_count(chapter, query) > 0)
+        .map(|(i, _)| i)
+        .collect()
+}
+
+pub(crate) fn first_matching_block(chapter: &Chapter, query: &str) -> Option<usize> {
+    if query.trim().is_empty() {
+        return None;
+    }
+    chapter.blocks.iter().position(|block| matches_query(block.text, query))
+}
+
 impl Render for HelpView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let chapters = self.chapters();
         if self.current >= chapters.len() {
             self.current = 0;
         }
+        let query = self.search_query();
+        let visible = matching_chapters(chapters, &query);
+        if !visible.is_empty() && !visible.contains(&self.current) {
+            self.current = visible[0];
+        }
         let chapter = &chapters[self.current];
         let ru = self.language == "ru";
+        let searching = !query.is_empty();
+        let first_match = if searching { first_matching_block(chapter, &query) } else { None };
         let body_scroll = self.body_scroll.clone();
 
         let mut body = div()
@@ -205,14 +401,20 @@ impl Render for HelpView {
             .flex_col()
             .px(px(28.0))
             .py(px(6.0));
-        for block in chapter.blocks {
-            body = body.child(self.body_block(block));
+        for (i, block) in chapter.blocks.iter().enumerate() {
+            body = body.child(
+                self.body_block(block).when(first_match == Some(i), |d| {
+                    d.bg(hsla_of(c_accent(), 0.06)).rounded(px(4.0))
+                }),
+            );
         }
 
         let mut list = div().relative().w_full().flex().flex_col();
-        for (i, c) in chapters.iter().enumerate() {
+        for &i in &visible {
+            let c = &chapters[i];
             let selected = i == self.current;
             let label = format!("{}. {}", c.number, c.title);
+            let count = if searching { chapter_match_count(c, &query) } else { 0 };
             let idx = i;
             list = list.child(
                 div()
@@ -226,23 +428,66 @@ impl Render for HelpView {
                             .rounded(px(5.0))
                             .flex()
                             .items_center()
+                            .gap(px(8.0))
                             .px(px(9.0))
                             .text_size(UI)
-                            .text_color(rgb(if selected { TEXT } else { MUTED }))
-                            .when(selected, |d| d.bg(rgb(SELECTION)))
-                            .hover(|s| s.bg(rgb(SURFACE2)))
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .text_ellipsis()
+                            .text_color(rgb(if selected { c_text() } else { c_muted() }))
+                            .when(selected, |d| d.bg(rgb(c_selection())))
+                            .hover(|s| s.bg(rgb(c_surface2())))
                             .on_mouse_up(MouseButton::Left, cx.listener(move |this, _, _, cx| {
                                 this.current = idx;
                                 this.body_scroll = ScrollHandle::new();
+                                this.scroll_to_search_match(&this.search_query());
                                 cx.notify();
                             }))
-                            .child(label),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(label),
+                            )
+                            .when(searching, |d| {
+                                d.child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(UI_SMALL)
+                                        .text_color(rgb(c_faint()))
+                                        .child(count.to_string()),
+                                )
+                            }),
                     ),
             );
         }
+        if visible.is_empty() {
+            list = list.child(
+                div()
+                    .px(px(15.0))
+                    .pt(px(4.0))
+                    .text_size(UI_SMALL)
+                    .text_color(rgb(c_faint()))
+                    .line_height(px(18.0))
+                    .child(if ru { "Попробуйте другое слово." } else { "Try another word." }),
+            );
+        }
+
+        let heading = if searching {
+            if visible.is_empty() {
+                (if ru { "НЕТ СОВПАДЕНИЙ" } else { "NO MATCHES" }).to_string()
+            } else if ru {
+                format!("СОВПАДЕНИЙ: {}", visible.len())
+            } else {
+                format!("{} MATCHES", visible.len())
+            }
+        } else {
+            (if ru { "ГЛАВЫ" } else { "CHAPTERS" }).to_string()
+        };
+
+        let current_pos = visible.iter().position(|&i| i == self.current);
+        let can_prev = current_pos.map(|pos| pos > 0).unwrap_or(false);
+        let can_next = current_pos.map(|pos| pos + 1 < visible.len()).unwrap_or(false);
 
         let step = if ru {
             format!("Глава {}  ·  всего {}", chapter.number, chapters.len())
@@ -265,10 +510,14 @@ impl Render for HelpView {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(BG))
+            .bg(rgb(c_bg()))
             .font_family(UI_FAMILY)
             .text_size(UI)
-            .text_color(rgb(TEXT))
+            .text_color(rgb(c_text()))
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                this.on_key(ev, window, cx);
+            }))
             // header
             .child(
                 div()
@@ -276,9 +525,9 @@ impl Render for HelpView {
                     .h(px(88.0))
                     .w_full()
                     .flex_none()
-                    .bg(rgb(SURFACE))
+                    .bg(rgb(c_surface()))
                     .border_b_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(rgb(c_border()))
                     .child(
                         div()
                             .absolute()
@@ -305,7 +554,7 @@ impl Render for HelpView {
                             .top(px(44.0))
                             .h(px(22.0))
                             .text_size(UI_SMALL)
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(c_muted()))
                             .child(if ru {
                                 "Простыми словами: что такое Git, что нажимать и что делать, когда всё сломалось."
                             } else {
@@ -324,7 +573,7 @@ impl Render for HelpView {
                             .justify_end()
                             .font_family(UI_SEMI_FAMILY)
                             .text_size(UI_SEMI_SMALL)
-                            .text_color(rgb(FAINT))
+                            .text_color(rgb(c_faint()))
                             .child("LANGUAGE"),
                     )
                     .child(
@@ -375,20 +624,26 @@ impl Render for HelpView {
                             .w(px(266.0))
                             .h_full()
                             .flex_none()
-                            .bg(rgb(SURFACE))
+                            .bg(rgb(c_surface()))
                             .border_r_1()
-                            .border_color(rgb(BORDER))
+                            .border_color(rgb(c_border()))
                             .flex()
                             .flex_col()
                             .child(
                                 div()
-                                    .h(px(40.0))
+                                    .h(px(34.0))
                                     .pl(px(16.0))
-                                    .pt(px(14.0))
+                                    .pt(px(12.0))
                                     .font_family(UI_SEMI_FAMILY)
                                     .text_size(UI_SEMI_SMALL)
-                                    .text_color(rgb(FAINT))
-                                    .child(if ru { "ГЛАВЫ" } else { "CHAPTERS" }),
+                                    .text_color(rgb(c_faint()))
+                                    .child(heading),
+                            )
+                            .child(
+                                div()
+                                    .px(px(12.0))
+                                    .pb(px(9.0))
+                                    .child(self.search_box(ru, cx)),
                             )
                             .child(div().flex_1().min_h_0().relative().child(list)),
                     )
@@ -399,9 +654,9 @@ impl Render for HelpView {
                             .w(px(356.0))
                             .h_full()
                             .flex_none()
-                            .bg(rgb(SURFACE))
+                            .bg(rgb(c_surface()))
                             .border_l_1()
-                            .border_color(rgb(BORDER))
+                            .border_color(rgb(c_border()))
                             .child(
                                 div()
                                     .absolute()
@@ -411,7 +666,7 @@ impl Render for HelpView {
                                     .h(px(20.0))
                                     .font_family(UI_SEMI_FAMILY)
                                     .text_size(UI_SEMI_SMALL)
-                                    .text_color(rgb(FAINT))
+                                    .text_color(rgb(c_faint()))
                                     .child(if ru { "КАРТИНКА" } else { "VISUAL" }),
                             )
                             .child(
@@ -433,7 +688,7 @@ impl Render for HelpView {
                                     .flex()
                                     .items_center()
                                     .text_size(UI)
-                                    .text_color(rgb(MUTED))
+                                    .text_color(rgb(c_muted()))
                                     .child(div().w_full().min_w(px(0.0)).child(chapter.caption)),
                             ),
                     ),
@@ -445,26 +700,22 @@ impl Render for HelpView {
                     .h(px(64.0))
                     .w_full()
                     .flex_none()
-                    .bg(rgb(SURFACE))
+                    .bg(rgb(c_surface()))
                     .border_t_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(rgb(c_border()))
                     .child(
                         div()
                             .absolute()
                             .left(px(18.0))
                             .top(px(16.0))
                             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                                if this.current > 0 {
-                                    this.current -= 1;
-                                    this.body_scroll = ScrollHandle::new();
-                                    cx.notify();
-                                }
+                                this.step_chapter(-1, cx);
                             }))
                             .child(button("help-prev", 
                                 if ru { "◀  Назад" } else { "◀  Previous" },
                                 BtnKind::Ghost,
                                 false,
-                                self.current > 0,
+                                can_prev,
                                 Some(32.0),
                             )),
                     )
@@ -474,17 +725,13 @@ impl Render for HelpView {
                             .left(px(150.0))
                             .top(px(16.0))
                             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                                if this.current + 1 < this.chapters().len() {
-                                    this.current += 1;
-                                    this.body_scroll = ScrollHandle::new();
-                                    cx.notify();
-                                }
+                                this.step_chapter(1, cx);
                             }))
                             .child(button("help-next", 
                                 if ru { "Дальше  ▶" } else { "Next  ▶" },
                                 BtnKind::Primary,
                                 false,
-                                self.current + 1 < chapters.len(),
+                                can_next,
                                 Some(32.0),
                             )),
                     )
@@ -494,7 +741,7 @@ impl Render for HelpView {
                             .left(px(300.0))
                             .top(px(21.0))
                             .text_size(UI_SMALL)
-                            .text_color(rgb(FAINT))
+                            .text_color(rgb(c_faint()))
                             .child(step),
                     )
                     .child(
@@ -805,12 +1052,12 @@ impl<'a> Pen<'a> {
         sub: &str,
         accent: u32,
     ) {
-        self.rect(x, y, w, h, 10.0, Some(hsl(SURFACE2)), Some(hsl(accent)));
+        self.rect(x, y, w, h, 10.0, Some(hsl(c_surface2())), Some(hsl(accent)));
         if sub.is_empty() {
-            self.text(title, VFont::Semi, x + 5.0, y + 4.0, w - 10.0, h - 8.0, TEXT, Align::Center);
+            self.text(title, VFont::Semi, x + 5.0, y + 4.0, w - 10.0, h - 8.0, c_text(), Align::Center);
         } else {
-            self.text(title, VFont::Semi, x + 5.0, y + 7.0, w - 10.0, 22.0, TEXT, Align::Center);
-            self.text(sub, VFont::Small, x + 6.0, y + 29.0, w - 12.0, h - 34.0, MUTED, Align::Center);
+            self.text(title, VFont::Semi, x + 5.0, y + 7.0, w - 10.0, 22.0, c_text(), Align::Center);
+            self.text(sub, VFont::Small, x + 6.0, y + 29.0, w - 12.0, h - 34.0, c_muted(), Align::Center);
         }
     }
 }
@@ -822,7 +1069,7 @@ fn paint_visual(kind: Visual, ru: bool) -> impl IntoElement {
             window.paint_quad(PaintQuad {
                 bounds,
                 corner_radii: Corners::all(px(0.0)),
-                background: rgb(BG).into(),
+                background: rgb(c_bg()).into(),
                 border_widths: Edges::all(px(0.0)),
                 border_color: transparent_black(),
                 border_style: BorderStyle::default(),
@@ -871,11 +1118,11 @@ fn draw_save_game(p: &mut Pen, ru: bool) {
         4.0,
         300.0,
         28.0,
-        TEXT,
+        c_text(),
         Align::Center,
     );
-    p.rect(10.0, 150.0, 108.0, 86.0, 8.0, Some(hsl(SURFACE2)), Some(hsl(YELLOW)));
-    p.rect(10.0, 134.0, 54.0, 22.0, 5.0, Some(hsl(SURFACE2)), Some(hsl(YELLOW)));
+    p.rect(10.0, 150.0, 108.0, 86.0, 8.0, Some(hsl(c_surface2())), Some(hsl(c_yellow())));
+    p.rect(10.0, 134.0, 54.0, 22.0, 5.0, Some(hsl(c_surface2())), Some(hsl(c_yellow())));
     p.text(
         pick(ru, "FILES", "ФАЙЛЫ"),
         VFont::Semi,
@@ -883,7 +1130,7 @@ fn draw_save_game(p: &mut Pen, ru: bool) {
         158.0,
         108.0,
         30.0,
-        YELLOW,
+        c_yellow(),
         Align::Center,
     );
     p.text(
@@ -893,10 +1140,10 @@ fn draw_save_game(p: &mut Pen, ru: bool) {
         190.0,
         108.0,
         22.0,
-        MUTED,
+        c_muted(),
         Align::Center,
     );
-    p.arrow(120.0, 186.0, 172.0, 186.0, hsl(ACCENT));
+    p.arrow(120.0, 186.0, 172.0, 186.0, hsl(c_accent()));
     p.text(
         pick(ru, "commit", "коммит"),
         VFont::Small,
@@ -904,7 +1151,7 @@ fn draw_save_game(p: &mut Pen, ru: bool) {
         152.0,
         68.0,
         22.0,
-        ACCENT,
+        c_accent(),
         Align::Center,
     );
     for i in 0..3 {
@@ -914,7 +1161,7 @@ fn draw_save_game(p: &mut Pen, ru: bool) {
         } else {
             format!("SAVE {}", i + 1)
         };
-        p.labeled_box(180.0, y, 128.0, 64.0, &title, "", GREEN);
+        p.labeled_box(180.0, y, 128.0, 64.0, &title, "", c_green());
     }
     p.text(
         pick(ru, "history", "история"),
@@ -923,7 +1170,7 @@ fn draw_save_game(p: &mut Pen, ru: bool) {
         298.0,
         128.0,
         22.0,
-        MUTED,
+        c_muted(),
         Align::Center,
     );
     p.text(
@@ -933,7 +1180,7 @@ fn draw_save_game(p: &mut Pen, ru: bool) {
         330.0,
         292.0,
         46.0,
-        TEXT,
+        c_text(),
         Align::Center,
     );
 }
@@ -951,12 +1198,12 @@ fn draw_four_places(p: &mut Pen, ru: bool) {
         pick(ru, "photo album on your PC", "фотоальбом на вашем ПК"),
         pick(ru, "copy in the cloud", "копия в облаке"),
     ];
-    let colors = [ACCENT, YELLOW, GREEN, PURPLE];
+    let colors = [c_accent(), c_yellow(), c_green(), c_purple()];
     for i in 0..4 {
         let y = 8.0 + i as f32 * 94.0;
         p.labeled_box(32.0, y, 256.0, 66.0, titles[i], subs[i], colors[i]);
         if i < 3 {
-            p.arrow(160.0, y + 66.0, 160.0, y + 94.0, hsl(BORDER));
+            p.arrow(160.0, y + 66.0, 160.0, y + 94.0, hsl(c_border()));
         }
     }
 }
@@ -971,7 +1218,7 @@ fn draw_loop(p: &mut Pen, ru: bool) {
     ];
     for (i, step) in steps.iter().enumerate() {
         let y = 8.0 + i as f32 * 76.0;
-        p.rect(22.0, y + 10.0, 30.0, 30.0, 15.0, Some(hsl(ACCENT_DEEP)), None);
+        p.rect(22.0, y + 10.0, 30.0, 30.0, 15.0, Some(hsl(c_accent_deep())), None);
         p.text(
             &(i + 1).to_string(),
             VFont::Semi,
@@ -979,19 +1226,19 @@ fn draw_loop(p: &mut Pen, ru: bool) {
             y + 10.0,
             30.0,
             30.0,
-            TEXT,
+            c_text(),
             Align::Center,
         );
-        let accent = if i == steps.len() - 1 { ACCENT } else { BORDER };
+        let accent = if i == steps.len() - 1 { c_accent() } else { c_border() };
         p.labeled_box(62.0, y, 204.0, 50.0, step, "", accent);
         if i < steps.len() - 1 {
-            p.arrow(164.0, y + 50.0, 164.0, y + 76.0, hsl(BORDER));
+            p.arrow(164.0, y + 50.0, 164.0, y + 76.0, hsl(c_border()));
         }
     }
     let last = 8.0 + 4.0 * 76.0 + 25.0;
-    p.line(268.0, last, 298.0, last, 2.0, hsl(BORDER));
-    p.line(298.0, last, 298.0, 33.0, 2.0, hsl(BORDER));
-    p.arrow(298.0, 33.0, 268.0, 33.0, hsl(BORDER));
+    p.line(268.0, last, 298.0, last, 2.0, hsl(c_border()));
+    p.line(298.0, last, 298.0, 33.0, 2.0, hsl(c_border()));
+    p.arrow(298.0, 33.0, 268.0, 33.0, hsl(c_border()));
     p.text(
         pick(ru, "repeat", "повтор"),
         VFont::Small,
@@ -999,7 +1246,7 @@ fn draw_loop(p: &mut Pen, ru: bool) {
         40.0,
         54.0,
         20.0,
-        FAINT,
+        c_faint(),
         Align::Near,
     );
 }
@@ -1014,13 +1261,13 @@ fn draw_badges(p: &mut Pen, ru: bool) {
         pick(ru, "conflict", "конфликт"),
         pick(ru, "new / untracked", "новый / не отслеживается"),
     ];
-    let colors = [YELLOW, GREEN, RED, PURPLE, RED, ACCENT];
+    let colors = [c_yellow(), c_green(), c_red(), c_purple(), c_red(), c_accent()];
     for i in 0..6 {
         let y = 8.0 + i as f32 * 62.0;
         let c = colors[i];
         p.rect(18.0, y, 46.0, 40.0, 8.0, Some(hsla_of(c, 38.0 / 255.0)), Some(hsl(c)));
         p.text(letters[i], VFont::Semi, 18.0, y, 46.0, 40.0, c, Align::Center);
-        p.text(labels[i], VFont::Body, 78.0, y, 224.0, 40.0, TEXT, Align::Near);
+        p.text(labels[i], VFont::Body, 78.0, y, 224.0, 40.0, c_text(), Align::Near);
     }
 }
 
@@ -1032,9 +1279,9 @@ fn draw_staging(p: &mut Pen, ru: bool) {
         76.0,
         pick(ru, "Working folder", "Рабочая папка"),
         pick(ru, "your files", "ваши файлы"),
-        ACCENT,
+        c_accent(),
     );
-    p.arrow(160.0, 84.0, 160.0, 122.0, hsl(YELLOW));
+    p.arrow(160.0, 84.0, 160.0, 122.0, hsl(c_yellow()));
     p.text(
         pick(ru, "Stage", "Stage"),
         VFont::Small,
@@ -1042,7 +1289,7 @@ fn draw_staging(p: &mut Pen, ru: bool) {
         90.0,
         80.0,
         22.0,
-        YELLOW,
+        c_yellow(),
         Align::Near,
     );
     p.labeled_box(
@@ -1052,9 +1299,9 @@ fn draw_staging(p: &mut Pen, ru: bool) {
         84.0,
         pick(ru, "Staging: waiting room", "Индекс: комната ожидания"),
         pick(ru, "what the next commit will contain", "то, что попадёт в следующий коммит"),
-        YELLOW,
+        c_yellow(),
     );
-    p.arrow(160.0, 210.0, 160.0, 252.0, hsl(GREEN));
+    p.arrow(160.0, 210.0, 160.0, 252.0, hsl(c_green()));
     p.text(
         pick(ru, "Commit", "Commit"),
         VFont::Small,
@@ -1062,7 +1309,7 @@ fn draw_staging(p: &mut Pen, ru: bool) {
         218.0,
         80.0,
         22.0,
-        GREEN,
+        c_green(),
         Align::Near,
     );
     p.labeled_box(
@@ -1072,9 +1319,9 @@ fn draw_staging(p: &mut Pen, ru: bool) {
         76.0,
         pick(ru, "History", "История"),
         pick(ru, "saved photos", "сохранённые фотографии"),
-        GREEN,
+        c_green(),
     );
-    p.arrow(120.0, 250.0, 120.0, 218.0, hsl(FAINT));
+    p.arrow(120.0, 250.0, 120.0, 218.0, hsl(c_faint()));
     p.text(
         pick(ru, "Unstage", "Unstage"),
         VFont::Small,
@@ -1082,7 +1329,7 @@ fn draw_staging(p: &mut Pen, ru: bool) {
         224.0,
         90.0,
         22.0,
-        FAINT,
+        c_faint(),
         Align::Near,
     );
 }
@@ -1095,10 +1342,10 @@ fn draw_timeline(p: &mut Pen, ru: bool) {
         4.0,
         300.0,
         24.0,
-        TEXT,
+        c_text(),
         Align::Center,
     );
-    p.line(24.0, 200.0, 296.0, 200.0, 2.0, hsl(BORDER));
+    p.line(24.0, 200.0, 296.0, 200.0, 2.0, hsl(c_border()));
     let marks = ["1", "2", "3", "4"];
     let msgs = [
         pick(ru, "Start", "Начало"),
@@ -1108,14 +1355,14 @@ fn draw_timeline(p: &mut Pen, ru: bool) {
     ];
     for i in 0..4 {
         let x = 46.0 + i as f32 * 78.0;
-        p.dot(x, 200.0, 6.0, hsl(if i == 3 { GREEN } else { ACCENT }));
+        p.dot(x, 200.0, 6.0, hsl(if i == 3 { c_green() } else { c_accent() }));
         let label = format!("{}{}", pick(ru, "Save ", "Сохр. "), marks[i]);
-        p.text(&label, VFont::Small, x - 34.0, 160.0, 68.0, 24.0, MUTED, Align::Center);
-        p.text(msgs[i], VFont::Body, x - 40.0, 214.0, 80.0, 40.0, TEXT, Align::Center);
+        p.text(&label, VFont::Small, x - 34.0, 160.0, 68.0, 24.0, c_muted(), Align::Center);
+        p.text(msgs[i], VFont::Body, x - 40.0, 214.0, 80.0, 40.0, c_text(), Align::Center);
     }
-    p.text("HEAD", VFont::Small, 262.0, 22.0, 54.0, 22.0, GREEN, Align::Center);
-    p.line(308.0, 46.0, 308.0, 184.0, 2.0, hsl(GREEN));
-    p.arrow(308.0, 184.0, 292.0, 196.0, hsl(GREEN));
+    p.text("HEAD", VFont::Small, 262.0, 22.0, 54.0, 22.0, c_green(), Align::Center);
+    p.line(308.0, 46.0, 308.0, 184.0, 2.0, hsl(c_green()));
+    p.arrow(308.0, 184.0, 292.0, 196.0, hsl(c_green()));
     p.text(
         pick(ru, "Older saves are always kept.", "Старые сохранения всегда остаются."),
         VFont::Small,
@@ -1123,36 +1370,36 @@ fn draw_timeline(p: &mut Pen, ru: bool) {
         290.0,
         280.0,
         30.0,
-        FAINT,
+        c_faint(),
         Align::Center,
     );
 }
 
 fn draw_branches(p: &mut Pen, ru: bool) {
-    p.line(24.0, 300.0, 296.0, 300.0, 2.5, hsl(ACCENT));
+    p.line(24.0, 300.0, 296.0, 300.0, 2.5, hsl(c_accent()));
     p.bezier(
         (100.0, 300.0),
         (128.0, 180.0),
         (190.0, 180.0),
         (226.0, 300.0),
         2.5,
-        hsl(PURPLE),
+        hsl(c_purple()),
     );
 
     for (x, y, c) in [
-        (46.0, 300.0, ACCENT),
-        (100.0, 300.0, ACCENT),
-        (166.0, 300.0, ACCENT),
-        (226.0, 300.0, ACCENT),
-        (292.0, 300.0, GREEN),
-        (150.0, 223.0, PURPLE),
-        (190.0, 190.0, PURPLE),
-        (206.0, 240.0, PURPLE),
+        (46.0, 300.0, c_accent()),
+        (100.0, 300.0, c_accent()),
+        (166.0, 300.0, c_accent()),
+        (226.0, 300.0, c_accent()),
+        (292.0, 300.0, c_green()),
+        (150.0, 223.0, c_purple()),
+        (190.0, 190.0, c_purple()),
+        (206.0, 240.0, c_purple()),
     ] {
         p.dot(x, y, 6.0, hsl(c));
     }
 
-    p.text("main", VFont::Semi, 24.0, 314.0, 100.0, 24.0, ACCENT, Align::Near);
+    p.text("main", VFont::Semi, 24.0, 314.0, 100.0, 24.0, c_accent(), Align::Near);
     p.text(
         pick(ru, "feature", "ветка"),
         VFont::Semi,
@@ -1160,7 +1407,7 @@ fn draw_branches(p: &mut Pen, ru: bool) {
         120.0,
         100.0,
         24.0,
-        PURPLE,
+        c_purple(),
         Align::Near,
     );
     p.text(
@@ -1170,7 +1417,7 @@ fn draw_branches(p: &mut Pen, ru: bool) {
         145.0,
         130.0,
         22.0,
-        MUTED,
+        c_muted(),
         Align::Near,
     );
     p.text(
@@ -1180,7 +1427,7 @@ fn draw_branches(p: &mut Pen, ru: bool) {
         275.0,
         70.0,
         22.0,
-        GREEN,
+        c_green(),
         Align::Near,
     );
 }
@@ -1193,7 +1440,7 @@ fn draw_conflict(p: &mut Pen, ru: bool) {
         82.0,
         pick(ru, "Your line", "Ваша строка"),
         pick(ru, "current", "текущая"),
-        ACCENT,
+        c_accent(),
     );
     p.labeled_box(
         170.0,
@@ -1202,10 +1449,10 @@ fn draw_conflict(p: &mut Pen, ru: bool) {
         82.0,
         pick(ru, "Their line", "Их строка"),
         pick(ru, "incoming", "входящая"),
-        RED,
+        c_red(),
     );
-    p.arrow(82.0, 100.0, 118.0, 150.0, hsl(ACCENT));
-    p.arrow(238.0, 100.0, 202.0, 150.0, hsl(RED));
+    p.arrow(82.0, 100.0, 118.0, 150.0, hsl(c_accent()));
+    p.arrow(238.0, 100.0, 202.0, 150.0, hsl(c_red()));
     p.labeled_box(
         66.0,
         154.0,
@@ -1213,7 +1460,7 @@ fn draw_conflict(p: &mut Pen, ru: bool) {
         92.0,
         pick(ru, "CONFLICT", "КОНФЛИКТ"),
         pick(ru, "Git stops and asks you", "Git останавливается и\nспрашивает"),
-        RED,
+        c_red(),
     );
     p.text(
         "<<<<<<<   =======   >>>>>>>",
@@ -1222,7 +1469,7 @@ fn draw_conflict(p: &mut Pen, ru: bool) {
         268.0,
         296.0,
         26.0,
-        YELLOW,
+        c_yellow(),
         Align::Center,
     );
     p.text(
@@ -1232,7 +1479,7 @@ fn draw_conflict(p: &mut Pen, ru: bool) {
         308.0,
         296.0,
         46.0,
-        MUTED,
+        c_muted(),
         Align::Center,
     );
 }
@@ -1245,15 +1492,15 @@ fn draw_remote(p: &mut Pen, ru: bool) {
         104.0,
         pick(ru, "This PC", "Этот ПК"),
         pick(ru, "your repo", "ваш\nрепозиторий"),
-        ACCENT,
+        c_accent(),
     );
-    cloud(p, 190.0, 92.0, 116.0, 70.0, ACCENT);
-    p.text("GitHub", VFont::Semi, 190.0, 62.0, 116.0, 24.0, TEXT, Align::Center);
+    cloud(p, 190.0, 92.0, 116.0, 70.0, c_accent());
+    p.text("GitHub", VFont::Semi, 190.0, 62.0, 116.0, 24.0, c_text(), Align::Center);
 
-    p.arrow(128.0, 158.0, 184.0, 158.0, hsl(GREEN));
-    p.text("push", VFont::Small, 130.0, 128.0, 56.0, 22.0, GREEN, Align::Center);
-    p.arrow(184.0, 186.0, 128.0, 186.0, hsl(YELLOW));
-    p.text("pull", VFont::Small, 130.0, 190.0, 56.0, 22.0, YELLOW, Align::Center);
+    p.arrow(128.0, 158.0, 184.0, 158.0, hsl(c_green()));
+    p.text("push", VFont::Small, 130.0, 128.0, 56.0, 22.0, c_green(), Align::Center);
+    p.arrow(184.0, 186.0, 128.0, 186.0, hsl(c_yellow()));
+    p.text("pull", VFont::Small, 130.0, 190.0, 56.0, 22.0, c_yellow(), Align::Center);
 
     p.text(
         pick(ru, "Fetch checks. Pull takes. Push sends.", "Fetch проверяет. Pull забирает. Push отправляет."),
@@ -1262,13 +1509,13 @@ fn draw_remote(p: &mut Pen, ru: bool) {
         268.0,
         296.0,
         46.0,
-        MUTED,
+        c_muted(),
         Align::Center,
     );
 }
 
 fn cloud(p: &mut Pen, x: f32, y: f32, w: f32, h: f32, c: u32) {
-    let fill = hsl(SURFACE2);
+    let fill = hsl(c_surface2());
     let stroke = hsl(c);
     let shapes = [
         (x + 2.0, y + 18.0, w * 0.48, h * 0.58),
@@ -1293,14 +1540,14 @@ fn draw_rewind(p: &mut Pen, ru: bool) {
         4.0,
         300.0,
         24.0,
-        TEXT,
+        c_text(),
         Align::Center,
     );
-    p.arrow(278.0, 52.0, 52.0, 52.0, hsl(YELLOW));
-    p.text("reflog", VFont::Small, 120.0, 20.0, 80.0, 22.0, YELLOW, Align::Center);
+    p.arrow(278.0, 52.0, 52.0, 52.0, hsl(c_yellow()));
+    p.text("reflog", VFont::Small, 120.0, 20.0, 80.0, 22.0, c_yellow(), Align::Center);
 
-    p.labeled_box(14.0, 96.0, 86.0, 106.0, pick(ru, "Save 1", "Сохр. 1"), pick(ru, "old", "старое"), BORDER);
-    p.labeled_box(116.0, 96.0, 86.0, 106.0, pick(ru, "Save 2", "Сохр. 2"), pick(ru, "older", "старее"), BORDER);
+    p.labeled_box(14.0, 96.0, 86.0, 106.0, pick(ru, "Save 1", "Сохр. 1"), pick(ru, "old", "старое"), c_border());
+    p.labeled_box(116.0, 96.0, 86.0, 106.0, pick(ru, "Save 2", "Сохр. 2"), pick(ru, "older", "старее"), c_border());
     p.labeled_box(
         218.0,
         96.0,
@@ -1308,10 +1555,10 @@ fn draw_rewind(p: &mut Pen, ru: bool) {
         106.0,
         pick(ru, "Save 3", "Сохр. 3"),
         pick(ru, "current", "текущее"),
-        GREEN,
+        c_green(),
     );
 
-    p.arrow(206.0, 232.0, 206.0, 268.0, hsl(RED));
+    p.arrow(206.0, 232.0, 206.0, 268.0, hsl(c_red()));
     p.text(
         pick(ru, "Discard = shred", "Discard = уничтожить"),
         VFont::Small,
@@ -1319,7 +1566,7 @@ fn draw_rewind(p: &mut Pen, ru: bool) {
         270.0,
         180.0,
         22.0,
-        RED,
+        c_red(),
         Align::Center,
     );
     p.text(
@@ -1329,24 +1576,24 @@ fn draw_rewind(p: &mut Pen, ru: bool) {
         304.0,
         280.0,
         22.0,
-        MUTED,
+        c_muted(),
         Align::Center,
     );
 }
 
 fn draw_console(p: &mut Pen, ru: bool) {
-    p.rect(14.0, 18.0, 292.0, 330.0, 10.0, Some(hsl(CONSOLE_BG)), Some(hsl(BORDER)));
-    p.ellipse(30.0, 34.0, 10.0, 10.0, hsl(RED));
-    p.ellipse(46.0, 34.0, 10.0, 10.0, hsl(YELLOW));
-    p.ellipse(62.0, 34.0, 10.0, 10.0, hsl(GREEN));
+    p.rect(14.0, 18.0, 292.0, 330.0, 10.0, Some(hsl(c_console_bg())), Some(hsl(c_border())));
+    p.ellipse(30.0, 34.0, 10.0, 10.0, hsl(c_red()));
+    p.ellipse(46.0, 34.0, 10.0, 10.0, hsl(c_yellow()));
+    p.ellipse(62.0, 34.0, 10.0, 10.0, hsl(c_green()));
 
-    p.text("$ git status", VFont::Mono, 28.0, 66.0, 264.0, 22.0, GREEN, Align::Near);
-    p.text("On branch main", VFont::Mono, 28.0, 94.0, 264.0, 22.0, MUTED, Align::Near);
-    p.text("nothing to commit", VFont::Mono, 28.0, 118.0, 264.0, 22.0, MUTED, Align::Near);
-    p.text("$ git log --oneline", VFont::Mono, 28.0, 154.0, 264.0, 22.0, GREEN, Align::Near);
-    p.text("a1b2c3d  Add page", VFont::Mono, 28.0, 182.0, 264.0, 22.0, TEXT, Align::Near);
-    p.text("e4f5g6h  Fix bug", VFont::Mono, 28.0, 206.0, 264.0, 22.0, TEXT, Align::Near);
-    p.text("$ _", VFont::Mono, 28.0, 248.0, 264.0, 22.0, GREEN, Align::Near);
+    p.text("$ git status", VFont::Mono, 28.0, 66.0, 264.0, 22.0, c_green(), Align::Near);
+    p.text("On branch main", VFont::Mono, 28.0, 94.0, 264.0, 22.0, c_muted(), Align::Near);
+    p.text("nothing to commit", VFont::Mono, 28.0, 118.0, 264.0, 22.0, c_muted(), Align::Near);
+    p.text("$ git log --oneline", VFont::Mono, 28.0, 154.0, 264.0, 22.0, c_green(), Align::Near);
+    p.text("a1b2c3d  Add page", VFont::Mono, 28.0, 182.0, 264.0, 22.0, c_text(), Align::Near);
+    p.text("e4f5g6h  Fix bug", VFont::Mono, 28.0, 206.0, 264.0, 22.0, c_text(), Align::Near);
+    p.text("$ _", VFont::Mono, 28.0, 248.0, 264.0, 22.0, c_green(), Align::Near);
     p.text(
         pick(ru, "Copy commands here. Read them first.", "Копируйте команды сюда. Но сначала читайте."),
         VFont::Small,
@@ -1354,16 +1601,16 @@ fn draw_console(p: &mut Pen, ru: bool) {
         292.0,
         272.0,
         38.0,
-        MUTED,
+        c_muted(),
         Align::Center,
     );
 }
 
 fn draw_keys(p: &mut Pen, ru: bool) {
-    p.labeled_box(16.0, 18.0, 136.0, 104.0, "F1", pick(ru, "this guide", "эта справка"), ACCENT);
-    p.labeled_box(168.0, 18.0, 136.0, 104.0, "F5", pick(ru, "refresh", "обновить"), GREEN);
-    p.labeled_box(16.0, 142.0, 136.0, 104.0, "Ctrl+Enter", pick(ru, "commit", "коммит"), YELLOW);
-    p.labeled_box(168.0, 142.0, 136.0, 104.0, "Ctrl+O", pick(ru, "open a repo", "открыть репо"), PURPLE);
+    p.labeled_box(16.0, 18.0, 136.0, 104.0, "F1", pick(ru, "this guide", "эта справка"), c_accent());
+    p.labeled_box(168.0, 18.0, 136.0, 104.0, "F5", pick(ru, "refresh", "обновить"), c_green());
+    p.labeled_box(16.0, 142.0, 136.0, 104.0, "Ctrl+Enter", pick(ru, "commit", "коммит"), c_yellow());
+    p.labeled_box(168.0, 142.0, 136.0, 104.0, "Ctrl+O", pick(ru, "open a repo", "открыть репо"), c_purple());
     p.text(
         pick(ru, "You do not need more.", "Больше не нужно."),
         VFont::Small,
@@ -1371,13 +1618,13 @@ fn draw_keys(p: &mut Pen, ru: bool) {
         272.0,
         280.0,
         30.0,
-        MUTED,
+        c_muted(),
         Align::Center,
     );
 }
 
 fn draw_question(p: &mut Pen, ru: bool) {
-    p.rect(34.0, 24.0, 252.0, 142.0, 26.0, Some(hsl(SURFACE2)), Some(hsl(ACCENT)));
+    p.rect(34.0, 24.0, 252.0, 142.0, 26.0, Some(hsl(c_surface2())), Some(hsl(c_accent())));
     p.text(
         "?",
         VFont::Big,
@@ -1385,10 +1632,10 @@ fn draw_question(p: &mut Pen, ru: bool) {
         24.0,
         252.0,
         142.0,
-        ACCENT,
+        c_accent(),
         Align::Center,
     );
-    p.poly(&[(120.0, 164.0), (174.0, 164.0), (142.0, 214.0)], hsl(SURFACE2));
+    p.poly(&[(120.0, 164.0), (174.0, 164.0), (142.0, 214.0)], hsl(c_surface2()));
     p.text(
         pick(ru, "Read first. Click later.", "Сначала прочитайте. Потом нажимайте."),
         VFont::Body,
@@ -1396,12 +1643,12 @@ fn draw_question(p: &mut Pen, ru: bool) {
         222.0,
         288.0,
         30.0,
-        MUTED,
+        c_muted(),
         Align::Center,
     );
-    p.labeled_box(14.0, 278.0, 90.0, 62.0, pick(ru, "Why?", "Почему?"), "", BORDER);
-    p.labeled_box(114.0, 278.0, 90.0, 62.0, pick(ru, "Where?", "Где?"), "", BORDER);
-    p.labeled_box(214.0, 278.0, 90.0, 62.0, pick(ru, "What now?", "Что делать?"), "", BORDER);
+    p.labeled_box(14.0, 278.0, 90.0, 62.0, pick(ru, "Why?", "Почему?"), "", c_border());
+    p.labeled_box(114.0, 278.0, 90.0, 62.0, pick(ru, "Where?", "Где?"), "", c_border());
+    p.labeled_box(214.0, 278.0, 90.0, 62.0, pick(ru, "What now?", "Что делать?"), "", c_border());
 }
 
 fn draw_shield(p: &mut Pen, ru: bool) {
@@ -1413,7 +1660,7 @@ fn draw_shield(p: &mut Pen, ru: bool) {
         (74.0, 210.0),
         (58.0, 58.0),
     ];
-    p.poly(&pts, hsl(GREEN));
+    p.poly(&pts, hsl(c_green()));
     let cx = pts.iter().map(|q| q.0).sum::<f32>() / pts.len() as f32;
     let cy = pts.iter().map(|q| q.1).sum::<f32>() / pts.len() as f32;
     let inner: Vec<(f32, f32)> = pts
@@ -1426,13 +1673,13 @@ fn draw_shield(p: &mut Pen, ru: bool) {
             (cx + dx * k, cy + dy * k)
         })
         .collect();
-    p.poly(&inner, hsl(SURFACE2));
+    p.poly(&inner, hsl(c_surface2()));
 
-    p.line(112.0, 148.0, 146.0, 184.0, 9.0, hsl(GREEN));
-    p.line(146.0, 184.0, 212.0, 102.0, 9.0, hsl(GREEN));
-    p.dot(112.0, 148.0, 4.5, hsl(GREEN));
-    p.dot(146.0, 184.0, 4.5, hsl(GREEN));
-    p.dot(212.0, 102.0, 4.5, hsl(GREEN));
+    p.line(112.0, 148.0, 146.0, 184.0, 9.0, hsl(c_green()));
+    p.line(146.0, 184.0, 212.0, 102.0, 9.0, hsl(c_green()));
+    p.dot(112.0, 148.0, 4.5, hsl(c_green()));
+    p.dot(146.0, 184.0, 4.5, hsl(c_green()));
+    p.dot(212.0, 102.0, 4.5, hsl(c_green()));
 
     p.text(
         pick(ru, "commit often", "коммитьте часто"),
@@ -1441,7 +1688,7 @@ fn draw_shield(p: &mut Pen, ru: bool) {
         304.0,
         220.0,
         22.0,
-        GREEN,
+        c_green(),
         Align::Center,
     );
     p.text(
@@ -1451,7 +1698,7 @@ fn draw_shield(p: &mut Pen, ru: bool) {
         328.0,
         220.0,
         22.0,
-        MUTED,
+        c_muted(),
         Align::Center,
     );
     p.text(
@@ -1461,18 +1708,18 @@ fn draw_shield(p: &mut Pen, ru: bool) {
         352.0,
         220.0,
         22.0,
-        MUTED,
+        c_muted(),
         Align::Center,
     );
 }
 
 fn draw_command(p: &mut Pen, ru: bool) {
-    p.rect(14.0, 18.0, 292.0, 330.0, 10.0, Some(hsl(CONSOLE_BG)), Some(hsl(BORDER)));
-    p.ellipse(30.0, 34.0, 10.0, 10.0, hsl(RED));
-    p.ellipse(46.0, 34.0, 10.0, 10.0, hsl(YELLOW));
-    p.ellipse(62.0, 34.0, 10.0, 10.0, hsl(GREEN));
+    p.rect(14.0, 18.0, 292.0, 330.0, 10.0, Some(hsl(c_console_bg())), Some(hsl(c_border())));
+    p.ellipse(30.0, 34.0, 10.0, 10.0, hsl(c_red()));
+    p.ellipse(46.0, 34.0, 10.0, 10.0, hsl(c_yellow()));
+    p.ellipse(62.0, 34.0, 10.0, 10.0, hsl(c_green()));
 
-    p.text("$ git help -a", VFont::Mono, 28.0, 60.0, 264.0, 22.0, GREEN, Align::Near);
+    p.text("$ git help -a", VFont::Mono, 28.0, 60.0, 264.0, 22.0, c_green(), Align::Near);
     p.text(
         pick(ru, "everyday commands", "каждодневные команды"),
         VFont::Small,
@@ -1480,7 +1727,7 @@ fn draw_command(p: &mut Pen, ru: bool) {
         88.0,
         264.0,
         22.0,
-        MUTED,
+        c_muted(),
         Align::Near,
     );
 
@@ -1502,7 +1749,7 @@ fn draw_command(p: &mut Pen, ru: bool) {
             y,
             244.0,
             22.0,
-            TEXT,
+            c_text(),
             Align::Near,
         );
     }
@@ -1514,7 +1761,7 @@ fn draw_command(p: &mut Pen, ru: bool) {
         316.0,
         272.0,
         26.0,
-        FAINT,
+        c_faint(),
         Align::Center,
     );
 }
@@ -1527,7 +1774,7 @@ fn draw_command_index(p: &mut Pen, ru: bool) {
         12.0,
         288.0,
         22.0,
-        MUTED,
+        c_muted(),
         Align::Center,
     );
 
@@ -1536,7 +1783,7 @@ fn draw_command_index(p: &mut Pen, ru: bool) {
         "stash",
     ];
     let colors = [
-        ACCENT, GREEN, YELLOW, PURPLE, ACCENT, YELLOW, PURPLE, GREEN, YELLOW, ACCENT, RED, PURPLE,
+        c_accent(), c_green(), c_yellow(), c_purple(), c_accent(), c_yellow(), c_purple(), c_green(), c_yellow(), c_accent(), c_red(), c_purple(),
     ];
     for (i, chip) in chips.iter().enumerate() {
         let col = i % 3;
@@ -1564,7 +1811,7 @@ fn draw_command_index(p: &mut Pen, ru: bool) {
         306.0,
         288.0,
         30.0,
-        FAINT,
+        c_faint(),
         Align::Center,
     );
 }

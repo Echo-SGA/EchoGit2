@@ -1,8 +1,10 @@
 # Creates (or reuses) the GitHub release for the version in Cargo.toml,
-# uploads dist\EchoGit2.exe, and publishes the release.
+# uploads dist\EchoGit2.exe and dist\EchoGit2-<version>.zip, and publishes
+# the release. The standalone executable asset is what the built-in updater
+# downloads; the zip is the normal download for people.
 #
 # Prerequisites:
-#   - run build.ps1 so dist\EchoGit2.exe exists and matches the version
+#   - run build.ps1 so both dist artifacts exist and match the version
 #   - a github.com entry in %USERPROFILE%\.git-credentials
 #
 # Usage:
@@ -36,6 +38,25 @@ try {
         throw "dist\EchoGit2.exe is version $($vi.FileVersion), expected $version - rebuild first"
     }
 
+    $zip = Join-Path $root "dist\EchoGit2-$version.zip"
+    if (-not (Test-Path $zip)) { throw "Missing $zip - run build.ps1 first" }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+    try {
+        $entry = $archive.Entries |
+            Where-Object { $_.FullName -eq "EchoGit2.exe" } |
+            Select-Object -First 1
+        if (-not $entry) { throw "$zip does not contain EchoGit2.exe" }
+        if ($entry.Length -ne (Get-Item $exe).Length) {
+            throw "$zip does not contain the current dist\EchoGit2.exe - rebuild first"
+        }
+    }
+    finally {
+        $archive.Dispose()
+    }
+    $zipKb = [math]::Round((Get-Item $zip).Length / 1KB, 0)
+    Write-Output ("asset: dist\EchoGit2-$version.zip  $zipKb KB  contains EchoGit2.exe")
+
     # --- release notes from CHANGELOG.md -------------------------------------
     $changelog = Get-Content (Join-Path $root "CHANGELOG.md") -Raw -Encoding UTF8
     $sectionPattern = '(?ms)^## \[' + [regex]::Escape($version) + '\][^\r\n]*\r?\n(.*?)(?=^## \[|\z)'
@@ -46,7 +67,9 @@ try {
     $notes = @"
 **EchoGit2 $version** - a fast, friendly, dark-themed Git client for Windows.
 
-Download ``EchoGit2.exe`` and run it. No installer, no runtime to download, no Electron and no browser engine. It only needs Git for Windows.
+Download ``EchoGit2-$version.zip``, unpack ``EchoGit2.exe`` and run it. No installer, no runtime to download, no Electron and no browser engine. It only needs Git for Windows.
+
+The standalone ``EchoGit2.exe`` asset is also attached because the built-in updater downloads that file directly.
 
 ## Requirements
 - Windows 10 or Windows 11 (x64)
@@ -119,22 +142,39 @@ $whatsNew
         Write-Output ("retargeted release to tag=" + $rel.tag_name)
     }
 
-    # --- attach the executable ----------------------------------------------
+    # --- attach the updater executable and the zip archive --------------------
+    $assetSpecs = @(
+        @{ Name = "EchoGit2.exe"; Path = $exe; Type = "application/octet-stream" },
+        @{ Name = "EchoGit2-$version.zip"; Path = $zip; Type = "application/zip" }
+    )
     $uploadBase = $rel.upload_url.Split('{')[0]
     if (-not $uploadBase) {
         $uploadBase = "https://uploads.github.com/repos/$repo/releases/$($rel.id)/assets"
     }
-    $uploadUri = "$uploadBase`?name=EchoGit2.exe"
-    foreach ($a in @($rel.assets)) {
-        if ($a.name -eq "EchoGit2.exe") {
-            Invoke-RestMethod -Method Delete -Uri $a.url -Headers $headers | Out-Null
-            Write-Output ("removed old asset id=" + $a.id)
+    foreach ($spec in $assetSpecs) {
+        foreach ($a in @($rel.assets)) {
+            if ($a.name -eq $spec.Name) {
+                Invoke-RestMethod -Method Delete -Uri $a.url -Headers $headers | Out-Null
+                Write-Output ("removed old asset " + $a.name + " id=" + $a.id)
+            }
+        }
+        $uploadUri = $uploadBase + "?name=" + [Uri]::EscapeDataString($spec.Name)
+        $bytes = [IO.File]::ReadAllBytes($spec.Path)
+        $asset = Invoke-RestMethod -Method Post -Uri $uploadUri -Headers $headers `
+            -ContentType $spec.Type -Body $bytes
+        Write-Output ("asset " + $asset.name + " size=" + $asset.size + " state=" + $asset.state)
+    }
+
+    # Re-read the draft so we can confirm the updater's executable asset exists
+    # before anyone can download this release.
+    $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/$($rel.id)" -Headers $headers
+    $assetNames = @($rel.assets | ForEach-Object { $_.name })
+    foreach ($required in @("EchoGit2.exe", "EchoGit2-$version.zip")) {
+        if (-not ($assetNames -contains $required)) {
+            throw "Release is missing required asset $required"
         }
     }
-    $bytes = [IO.File]::ReadAllBytes($exe)
-    $asset = Invoke-RestMethod -Method Post -Uri $uploadUri -Headers $headers `
-        -ContentType "application/octet-stream" -Body $bytes
-    Write-Output ("asset " + $asset.name + " size=" + $asset.size + " state=" + $asset.state)
+    Write-Output ("assets ready: " + ($assetNames -join ", "))
 
     if ($KeepDraft) {
         Write-Output ("draft kept: " + $rel.html_url)
@@ -154,9 +194,22 @@ $whatsNew
             -Body ([Text.Encoding]::UTF8.GetBytes($fixBody)) | Out-Null
         $check = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/latest" -Headers $headers
     }
+    $checkNames = @($check.assets | ForEach-Object { $_.name })
+    foreach ($required in @("EchoGit2.exe", "EchoGit2-$version.zip")) {
+        if (-not ($checkNames -contains $required)) {
+            throw "Published release is missing required asset $required"
+        }
+    }
+    $zipAsset = $check.assets |
+        Where-Object { $_.name -eq "EchoGit2-$version.zip" } |
+        Select-Object -First 1
+    $exeAsset = $check.assets |
+        Where-Object { $_.name -eq "EchoGit2.exe" } |
+        Select-Object -First 1
     Write-Output ("published tag=" + $check.tag_name + " name=" + $check.name +
-        " assets=" + $check.assets.Count + " url=" + $check.html_url)
-    Write-Output ("download=" + $check.assets[0].browser_download_url)
+        " assets=" + $checkNames.Count + " url=" + $check.html_url)
+    Write-Output ("download=" + $zipAsset.browser_download_url)
+    Write-Output ("updater=" + $exeAsset.browser_download_url)
 }
 finally {
     Pop-Location

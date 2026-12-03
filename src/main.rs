@@ -1,4 +1,4 @@
-﻿#![cfg_attr(not(test), windows_subsystem = "windows")]
+#![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod app;
 mod branches;
@@ -8,11 +8,13 @@ mod diff;
 mod git;
 mod help;
 mod panels;
+mod preferences;
 mod resolve;
 mod settings;
 mod suggest;
 mod theme;
 mod ui;
+mod update;
 
 #[cfg(test)]
 mod tests;
@@ -35,6 +37,8 @@ fn main() {
         let app_title = settings::title();
         let initial_size = size(px(1300.0), px(872.0));
         let settings = settings::load_settings();
+        theme::apply(settings.theme, settings.custom_theme);
+        update::cleanup_old_executable();
         let w = settings.width.unwrap_or(1300.0);
         let h = settings.height.unwrap_or(840.0);
         let bounds = if settings.maximized {
