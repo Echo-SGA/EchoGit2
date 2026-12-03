@@ -2,6 +2,7 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -12,6 +13,7 @@ use crate::app::Menu;
 use crate::settings;
 use crate::theme::*;
 use crate::ui::*;
+use crate::update::{self, UpdateStatus};
 
 const ROW: f32 = 30.0;
 const HEAD: f32 = 28.0;
@@ -2271,6 +2273,187 @@ impl EchoApp {
             .bg(hsla_of(0x000000, 0.35))
             .child(card)
     }
+
+    pub fn update_popup_view(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let status = update::status();
+        let failed = matches!(status, UpdateStatus::Error(_));
+        let (title, detail, version, stage) = match &status {
+            UpdateStatus::Downloading { version } => (
+                "Downloading update",
+                "EchoGit2 is fetching the new version. The app will restart when it is ready.",
+                Some(version.clone()),
+                "Downloading",
+            ),
+            UpdateStatus::Installing { version } => (
+                "Installing update",
+                "The new version is ready. EchoGit2 will restart now.",
+                Some(version.clone()),
+                "Installing",
+            ),
+            UpdateStatus::Error(err) => (
+                "Update failed",
+                err.as_str(),
+                None,
+                "Update failed",
+            ),
+            _ => (
+                "Updating EchoGit2",
+                "Preparing the latest version\u{2026}",
+                None,
+                "Preparing",
+            ),
+        };
+
+        let accent = if failed { c_red() } else { c_accent() };
+        let badge = div()
+            .w(px(48.0))
+            .h(px(48.0))
+            .flex_none()
+            .rounded(px(14.0))
+            .bg(hsla_of(accent, 0.13))
+            .border_1()
+            .border_color(hsla_of(accent, 0.35))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .font_family(UI_SEMI_FAMILY)
+                    .text_size(px(23.0))
+                    .text_color(rgb(accent))
+                    .child(if failed { "!" } else { "\u{2193}" })
+                    .with_animation(
+                        "update-arrow",
+                        Animation::new(Duration::from_millis(900))
+                            .repeat()
+                            .with_easing(ease_in_out),
+                        move |el, t| {
+                            if failed {
+                                el
+                            } else {
+                                let bob = (t * std::f32::consts::TAU).sin() * 2.5;
+                                el.mt(px(-bob))
+                            }
+                        },
+                    ),
+            );
+
+        let mut header = div()
+            .flex()
+            .items_center()
+            .gap(px(14.0))
+            .child(badge)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .font_family(UI_SEMI_FAMILY)
+                            .text_size(px(16.0))
+                            .text_color(rgb(c_text()))
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .text_size(UI_SMALL)
+                            .text_color(rgb(c_muted()))
+                            .line_height(px(18.0))
+                            .child(detail.to_string()),
+                    ),
+            );
+        if let Some(version) = version {
+            header = header.child(
+                div()
+                    .flex_none()
+                    .h(px(22.0))
+                    .px(px(8.0))
+                    .rounded(px(11.0))
+                    .bg(rgb(c_surface2()))
+                    .text_size(UI_SMALL)
+                    .text_color(rgb(c_muted()))
+                    .flex()
+                    .items_center()
+                    .child(format!("v{version}")),
+            );
+        }
+
+        let mut card = div()
+            .w(px(440.0))
+            .rounded(px(12.0))
+            .bg(rgb(c_surface()))
+            .border_1()
+            .border_color(rgb(c_border()))
+            .p(px(22.0))
+            .flex()
+            .flex_col()
+            .gap(px(16.0))
+            .child(header);
+
+        if failed {
+            card = card.child(
+                div().flex().justify_end().child(
+                    div()
+                        .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                            this.dismiss_update_popup(cx);
+                        }))
+                        .child(
+                            button(
+                                "update-popup-close",
+                                "Close",
+                                BtnKind::Ghost,
+                                false,
+                                true,
+                                Some(32.0),
+                            )
+                            .w(px(92.0)),
+                        ),
+                ),
+            );
+        } else {
+            card = card.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(UI_SMALL)
+                                    .text_color(rgb(c_faint()))
+                                    .child(stage),
+                            )
+                            .child(loading_dots(5.0, c_accent())),
+                    )
+                    .child(indeterminate_bar(396.0, 4.0, c_accent()))
+                    .child(
+                        div()
+                            .text_size(UI_SMALL)
+                            .text_color(rgb(c_faint()))
+                            .child("Keep the app open while the update is running."),
+                    ),
+            );
+        }
+
+        div()
+            .absolute()
+            .left(px(0.0))
+            .top(px(0.0))
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(hsla_of(0x000000, 0.45))
+            .occlude()
+            .child(dropdown_enter("update-popup-card", card))
+    }
 }
 
 // ------------------------------------------------------------ root render
@@ -2299,6 +2482,9 @@ impl Render for EchoApp {
         let status = self.status_bar(window, cx);
         let menu = self.menu.clone().map(|m| self.menu_view(m, cx));
         let modal = self.modal.clone().map(|m| self.modal_view(m, window, cx));
+        let update_popup = self
+            .update_popup
+            .then(|| self.update_popup_view(window, cx));
         let mut root = div()
             .size_full()
             .flex()
@@ -2360,6 +2546,9 @@ impl Render for EchoApp {
         }
         if let Some(modal) = modal {
             root = root.child(modal);
+        }
+        if let Some(update_popup) = update_popup {
+            root = root.child(update_popup);
         }
         root
     }

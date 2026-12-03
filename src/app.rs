@@ -376,6 +376,7 @@ pub struct EchoApp {
     pub menu_anchor: Option<(f32, f32, bool)>,
     pub modal: Option<Modal>,
     pub modal_prompt_is_branch: bool,
+    pub update_popup: bool,
     pub focus: Focus,
     pub focus_handle: FocusHandle,
     pub settings: Settings,
@@ -448,6 +449,7 @@ impl EchoApp {
             menu_anchor: None,
             modal: None,
             modal_prompt_is_branch: false,
+            update_popup: false,
             focus: Focus::None,
             focus_handle,
             settings: settings.clone(),
@@ -1418,12 +1420,24 @@ impl EchoApp {
         cx.notify();
     }
 
+    pub fn dismiss_update_popup(&mut self, cx: &mut Context<Self>) {
+        self.update_popup = false;
+        cx.notify();
+    }
+
     // ------------------------------------------------------------ keys
 
     pub fn handle_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let ks = &event.keystroke;
         let ctrl = ks.modifiers.control;
         let key = ks.key.as_str();
+
+        if self.update_popup {
+            if key == "escape" && matches!(update::status(), UpdateStatus::Error(_)) {
+                self.dismiss_update_popup(cx);
+            }
+            return true;
+        }
 
         if key == "escape" {
             if self.menu.take().is_some() {
@@ -1859,7 +1873,7 @@ impl EchoApp {
                 match result {
                     Ok(Some(release)) => {
                         if automatic && this.settings.auto_update {
-                            this.install_update(release, cx);
+                            this.install_update(release, true, cx);
                         } else {
                             update::set_status(UpdateStatus::Available { release });
                             cx.refresh_windows();
@@ -1885,17 +1899,21 @@ impl EchoApp {
         .detach();
     }
 
-    pub fn install_update(&mut self, release: ReleaseInfo, cx: &mut Context<Self>) {
+    pub fn install_update(&mut self, release: ReleaseInfo, automatic: bool, cx: &mut Context<Self>) {
         if matches!(
             update::status(),
             UpdateStatus::Downloading { .. } | UpdateStatus::Installing { .. }
         ) {
             return;
         }
+        if automatic {
+            self.update_popup = true;
+        }
         let version = release.version.clone();
         update::set_status(UpdateStatus::Downloading {
             version: version.clone(),
         });
+        cx.notify();
         cx.refresh_windows();
         cx.spawn(async move |this, cx| {
             let result = cx

@@ -746,6 +746,35 @@ pub fn top_progress(width: f32, color: u32) -> Div {
         )
 }
 
+/// A rounded indeterminate progress bar used by update overlays.
+pub fn indeterminate_bar(width: f32, height: f32, color: u32) -> Div {
+    let segment = (width * 0.28).clamp(70.0, 180.0);
+    let travel = width + segment;
+    div()
+        .relative()
+        .w(px(width))
+        .h(px(height))
+        .rounded(px(height / 2.0))
+        .bg(hsla_of(color, 0.14))
+        .overflow_hidden()
+        .child(
+            div()
+                .absolute()
+                .top(px(0.0))
+                .h(px(height))
+                .w(px(segment))
+                .rounded(px(height / 2.0))
+                .bg(rgb(color))
+                .with_animation(
+                    "update-progress",
+                    Animation::new(Duration::from_millis(1_100))
+                        .repeat()
+                        .with_easing(ease_in_out),
+                    move |el, t| el.left(px(-segment + travel * t)),
+                ),
+        )
+}
+
 /// Records its painted height into `cell` so scroll clamps can use the real viewport.
 pub fn measure(cell: std::rc::Rc<std::cell::Cell<f32>>) -> impl IntoElement {
     use std::cell::Cell;

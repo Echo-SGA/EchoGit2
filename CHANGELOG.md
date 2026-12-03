@@ -5,6 +5,14 @@ All notable changes to EchoGit2 are documented here. Versions follow
 
 ## [Unreleased]
 
+### Added
+
+- Automatic startup updates now show an animated "Downloading update" popup with
+  an indeterminate progress bar, a bobbing download arrow and loading dots. It
+  blocks the main window until the update finishes, and if the download fails it
+  stays open with the error and a Close button. Manual updates from Settings keep
+  their existing behaviour.
+
 ## [1.5.1] - 2026-12-04
 
 ### Fixed

@@ -126,7 +126,7 @@ impl SettingsView {
 
     fn install_release(&mut self, release: ReleaseInfo, cx: &mut Context<Self>) {
         if let Some(main) = &self.main {
-            let _ = main.update(cx, |app, app_cx| app.install_update(release, app_cx));
+            let _ = main.update(cx, |app, app_cx| app.install_update(release, false, app_cx));
         }
         cx.refresh_windows();
         cx.notify();
