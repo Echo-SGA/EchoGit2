@@ -354,6 +354,7 @@ fn settings_defaults_are_empty() {
     assert_eq!(s.theme, theme::ThemeKind::Default);
     assert_eq!(s.custom_theme, theme::Palette::DEFAULT);
     assert!(s.auto_update);
+    assert!(!s.layout_saved);
 }
 
 #[test]

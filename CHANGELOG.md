@@ -5,6 +5,15 @@ All notable changes to EchoGit2 are documented here. Versions follow
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-12-04
+
+### Fixed
+
+- The help guide chapter list now scrolls when the window is short, and the
+  Previous/Next buttons stay clickable instead of being covered by list rows.
+- The main window now remembers its resized windowed size and whether it was
+  maximized, so it no longer reopens at full-screen size every time.
+
 ## [1.5.0] - 2026-12-03
 
 ### Added
@@ -190,6 +199,7 @@ self-contained executable.
 - Welcome screen with recent repositories and drag-and-drop.
 - Window size, splitter position and last repository persistence.
 
+[1.5.1]: https://github.com/Echo-SGA/EchoGit2/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/Echo-SGA/EchoGit2/compare/v1.4.1...v1.5.0
 [1.4.1]: https://github.com/Echo-SGA/EchoGit2/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/Echo-SGA/EchoGit2/compare/v1.3.0...v1.4.0

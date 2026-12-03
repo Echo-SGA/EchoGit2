@@ -35,16 +35,37 @@ fn main() {
         )]);
 
         let app_title = settings::title();
-        let initial_size = size(px(1300.0), px(872.0));
         let settings = settings::load_settings();
         theme::apply(settings.theme, settings.custom_theme);
         update::cleanup_old_executable();
-        let w = settings.width.unwrap_or(1300.0);
-        let h = settings.height.unwrap_or(840.0);
-        let bounds = if settings.maximized {
-            WindowBounds::Maximized(Bounds::centered(None, initial_size, cx))
+
+        const DEFAULT_W: f32 = 1300.0;
+        const DEFAULT_H: f32 = 840.0;
+        let mut w = settings.width.unwrap_or(DEFAULT_W);
+        let mut h = settings.height.unwrap_or(DEFAULT_H);
+
+        // Older builds never updated the saved bounds after a resize and could
+        // leave a maximized window stored as `max=0` with full-screen dimensions.
+        // The `windowLayout` marker lets us clean that up once; from then on the
+        // saved window state is trusted.
+        let legacy_layout = !settings.layout_saved;
+        if legacy_layout {
+            if let Some(display) = cx.primary_display() {
+                let visible = display.visible_bounds();
+                let display_w = f32::from(visible.size.width);
+                let display_h = f32::from(visible.size.height);
+                if w >= display_w - 2.0 && h >= display_h - 100.0 {
+                    w = DEFAULT_W;
+                    h = DEFAULT_H;
+                }
+            }
+        }
+        let restore_size = size(px(w), px(h));
+        let maximized = !legacy_layout && settings.maximized;
+        let bounds = if maximized {
+            WindowBounds::Maximized(Bounds::centered(None, restore_size, cx))
         } else {
-            WindowBounds::Windowed(Bounds::centered(None, size(px(w), px(h + 32.0)), cx))
+            WindowBounds::Windowed(Bounds::centered(None, restore_size, cx))
         };
         let options = WindowOptions {
             window_bounds: Some(bounds),

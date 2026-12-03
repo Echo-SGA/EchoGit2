@@ -63,6 +63,7 @@ pub struct HelpView {
     pub language: String,
     pub current: usize,
     pub body_scroll: ScrollHandle,
+    pub chapter_scroll: ScrollHandle,
     pub main: Option<WeakEntity<crate::app::EchoApp>>,
     search: TextEdit,
     focus_handle: FocusHandle,
@@ -81,6 +82,7 @@ impl HelpView {
             language,
             current: 0,
             body_scroll: ScrollHandle::new(),
+            chapter_scroll: ScrollHandle::new(),
             main,
             search: TextEdit::default(),
             focus_handle: cx.focus_handle(),
@@ -102,6 +104,7 @@ impl HelpView {
         self.current = 0;
         self.search.clear();
         self.body_scroll = ScrollHandle::new();
+        self.chapter_scroll = ScrollHandle::new();
         window.set_window_title(&help_title(lang == "ru"));
         window.focus(&self.focus_handle, cx);
         if let Some(main) = &self.main {
@@ -123,6 +126,7 @@ impl HelpView {
     }
 
     fn apply_search(&mut self) {
+        self.chapter_scroll = ScrollHandle::new();
         let query = self.search_query();
         if query.is_empty() {
             self.body_scroll = ScrollHandle::new();
@@ -173,6 +177,7 @@ impl HelpView {
                 } else {
                     self.search.clear();
                     self.body_scroll = ScrollHandle::new();
+                    self.chapter_scroll = ScrollHandle::new();
                     cx.notify();
                 }
             }
@@ -234,6 +239,7 @@ impl HelpView {
                         .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
                             this.search.clear();
                             this.body_scroll = ScrollHandle::new();
+                            this.chapter_scroll = ScrollHandle::new();
                             cx.notify();
                         }))
                         .child("\u{00d7}"),
@@ -391,6 +397,7 @@ impl Render for HelpView {
         let searching = !query.is_empty();
         let first_match = if searching { first_matching_block(chapter, &query) } else { None };
         let body_scroll = self.body_scroll.clone();
+        let chapter_scroll = self.chapter_scroll.clone();
 
         let mut body = div()
             .id("help-body")
@@ -645,7 +652,21 @@ impl Render for HelpView {
                                     .pb(px(9.0))
                                     .child(self.search_box(ru, cx)),
                             )
-                            .child(div().flex_1().min_h_0().relative().child(list)),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .relative()
+                                    .overflow_hidden()
+                                    .child(
+                                        div()
+                                            .id("help-chapters")
+                                            .size_full()
+                                            .overflow_y_scroll()
+                                            .track_scroll(&chapter_scroll)
+                                            .child(list),
+                                    ),
+                            ),
                     )
                     .child(div().flex_1().min_w_0().h_full().child(body))
                     .child(
@@ -697,6 +718,7 @@ impl Render for HelpView {
             .child(
                 div()
                     .relative()
+                    .occlude()
                     .h(px(64.0))
                     .w_full()
                     .flex_none()

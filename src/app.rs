@@ -382,6 +382,7 @@ pub struct EchoApp {
     pub diff_host_h: Rc<Cell<f32>>,
     pub history_host_h: Rc<Cell<f32>>,
     pub window_size: Size<Pixels>,
+    pub windowed_size: Size<Pixels>,
     pub maximized: bool,
     pub bar_hot: Option<u8>,
     pub bar_drag: Option<(u8, f32)>,
@@ -396,6 +397,15 @@ impl EchoApp {
         crate::theme::apply(settings.theme, settings.custom_theme);
         let git_version = git::git_version();
         let focus_handle = cx.focus_handle();
+        let initial_bounds = window.window_bounds();
+        let window_size = match initial_bounds {
+            WindowBounds::Windowed(bounds) => bounds.size,
+            _ => size(
+                px(settings.width.unwrap_or(1300.0)),
+                px(settings.height.unwrap_or(840.0)),
+            ),
+        };
+        let maximized = matches!(initial_bounds, WindowBounds::Maximized(_));
         let mut app = Self {
             git: GitClient::new(""),
             repo: None,
@@ -443,8 +453,9 @@ impl EchoApp {
             settings: settings.clone(),
             diff_host_h: Rc::new(Cell::new(0.0)),
             history_host_h: Rc::new(Cell::new(0.0)),
-            window_size: size(px(1300.0), px(840.0)),
-            maximized: settings.maximized,
+            window_size,
+            windowed_size: window_size,
+            maximized,
             bar_hot: None,
             bar_drag: None,
             quit: false,
@@ -457,7 +468,23 @@ impl EchoApp {
             let _ = weak.update(cx, |this, _cx| {
                 this.persist_settings();
             });
-        });
+        })
+        .detach();
+        cx.observe_window_bounds(window, |this, window, _cx| {
+            let bounds = window.window_bounds();
+            let size = bounds.get_bounds().size;
+            // Closing a window can report a transient empty placement; keep the
+            // last real size instead of persisting negative or zero dimensions.
+            if size.width > px(200.0) && size.height > px(200.0) {
+                let is_maximized =
+                    window.is_maximized() || matches!(bounds, WindowBounds::Maximized(_));
+                this.maximized = is_maximized;
+                if !is_maximized && matches!(bounds, WindowBounds::Windowed(_)) {
+                    this.windowed_size = size;
+                }
+            }
+        })
+        .detach();
         app.default_status_right = if app.git_version.is_empty() {
             format!("{} {}", settings::NAME, settings::VERSION)
         } else {
@@ -1697,8 +1724,8 @@ impl EchoApp {
     pub fn persist_settings(&self) {
         settings::save_settings(
             self.repo.as_deref(),
-            f32::from(self.window_size.width),
-            f32::from(self.window_size.height),
+            f32::from(self.windowed_size.width),
+            f32::from(self.windowed_size.height),
             self.maximized,
             self.split.max(0.0) as i32,
             &self.help_lang,

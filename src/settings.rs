@@ -51,6 +51,7 @@ pub struct Settings {
     pub theme: ThemeKind,
     pub custom_theme: Palette,
     pub auto_update: bool,
+    pub layout_saved: bool,
 }
 
 impl Default for Settings {
@@ -65,6 +66,7 @@ impl Default for Settings {
             theme: ThemeKind::Default,
             custom_theme: Palette::DEFAULT,
             auto_update: true,
+            layout_saved: false,
         }
     }
 }
@@ -126,6 +128,7 @@ pub fn load_settings() -> Settings {
                 }
             }
             "autoUpdate" => s.auto_update = v != "0",
+            "windowLayout" => s.layout_saved = v == "1",
             "lastRepo" => {
                 let p = v.to_string();
                 if !p.is_empty() && Path::new(&p).is_dir() {
@@ -159,7 +162,7 @@ pub fn save_settings(
 ) {
     ensure_data_dir();
     let mut text = format!(
-        "lastRepo={}\nw={}\nh={}\nmax={}\nsplit={}\nhelpLang={}\ntheme={}\nautoUpdate={}\n",
+        "lastRepo={}\nw={}\nh={}\nmax={}\nsplit={}\nhelpLang={}\ntheme={}\nautoUpdate={}\nwindowLayout=1\n",
         last_repo.unwrap_or(""),
         width.round() as i32,
         height.round() as i32,
