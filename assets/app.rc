@@ -3,8 +3,8 @@
 1 ICON "EchoGit.ico"
 
 1 VERSIONINFO
-FILEVERSION 1,5,3,0
-PRODUCTVERSION 1,5,3,0
+FILEVERSION 1,5,4,0
+PRODUCTVERSION 1,5,4,0
 BEGIN
   BLOCK "StringFileInfo"
   BEGIN
@@ -12,11 +12,11 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "EchoGit2"
       VALUE "FileDescription", "EchoGit2 - a small, fast, dark Git client"
-      VALUE "FileVersion", "1.5.3"
+      VALUE "FileVersion", "1.5.4"
       VALUE "InternalName", "echogit"
       VALUE "OriginalFilename", "echogit.exe"
       VALUE "ProductName", "EchoGit2"
-      VALUE "ProductVersion", "1.5.3"
+      VALUE "ProductVersion", "1.5.4"
     END
   END
   BLOCK "VarFileInfo"

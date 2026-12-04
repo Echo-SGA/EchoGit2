@@ -1,6 +1,6 @@
 # EchoGit2
 
-**Version 1.5.3** - a fast, friendly, dark-themed Git client for Windows with a
+**Version 1.5.4** - a fast, friendly, dark-themed Git client for Windows with a
 real interactive Git console.
 
 See [CHANGELOG.md](CHANGELOG.md) for release notes and the history of changes.
