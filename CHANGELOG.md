@@ -5,16 +5,32 @@ All notable changes to EchoGit2 are documented here. Versions follow
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-04
+
 ### Added
 
-- Clone a repository from the start screen or the new **Repo** dropdown:
-  paste an HTTPS or SSH URL, pick a destination folder, and watch `git clone`
-  progress in the Console. The cloned repository opens automatically.
-- Branch management from the branch inspector's **Actions** dropdown: switch,
-  merge into the current branch, rename, delete and copy the branch name.
+- Clone a repository from the start screen or the **Repo** dropdown: paste an
+  HTTPS or SSH URL, pick a destination folder, and watch `git clone` progress in
+  the Console. The cloned repository opens automatically.
+- Branch management from the branch inspector's **Actions** dropdown, or by
+  right-clicking a branch: switch, merge into the current branch, rename, delete
+  and copy the branch name.
 - A **Stash** tab with **Save changes** and an **Actions** dropdown for apply,
   pop and drop. Untracked files are included when saving.
 - `Ctrl+4` opens the Stash tab.
+
+### Changed
+
+- The repository menu button is now labelled **Repo** instead of **Open repo**,
+  since it opens both opening and cloning actions.
+- Dropdown menus open at fixed anchors beneath their buttons, and right-click
+  branch actions open at the pointer, so menus no longer follow the cursor.
+- Working tree changes list **Unstaged** first and **Staged** second, so staging
+  a file moves it down instead of swapping the two sections.
+
+### Fixed
+
+- Dropdown menus no longer clip off the right or bottom edge of the window.
 
 ## [1.5.4] - 2026-12-04
 
@@ -241,6 +257,7 @@ self-contained executable.
 - Welcome screen with recent repositories and drag-and-drop.
 - Window size, splitter position and last repository persistence.
 
+[1.6.0]: https://github.com/Echo-SGA/EchoGit2/compare/v1.5.4...v1.6.0
 [1.5.4]: https://github.com/Echo-SGA/EchoGit2/compare/v1.5.3...v1.5.4
 [1.5.3]: https://github.com/Echo-SGA/EchoGit2/compare/v1.5.2...v1.5.3
 [1.5.2]: https://github.com/Echo-SGA/EchoGit2/compare/v1.5.1...v1.5.2
