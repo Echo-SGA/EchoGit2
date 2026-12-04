@@ -377,6 +377,7 @@ pub struct EchoApp {
     pub modal: Option<Modal>,
     pub modal_prompt_is_branch: bool,
     pub update_popup: bool,
+    pub focus_refresh_at: Option<Instant>,
     pub focus: Focus,
     pub focus_handle: FocusHandle,
     pub settings: Settings,
@@ -450,6 +451,7 @@ impl EchoApp {
             modal: None,
             modal_prompt_is_branch: false,
             update_popup: false,
+            focus_refresh_at: None,
             focus: Focus::None,
             focus_handle,
             settings: settings.clone(),
@@ -484,6 +486,27 @@ impl EchoApp {
                 if !is_maximized && matches!(bounds, WindowBounds::Windowed(_)) {
                     this.windowed_size = size;
                 }
+            }
+        })
+        .detach();
+        cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active()
+                || !this.settings.refresh_on_focus
+                || this.repo.is_none()
+                || this.busy
+                || this.update_popup
+            {
+                return;
+            }
+            // Alt-Tab and opening/closing the child windows can produce a short
+            // burst of activation events; one refresh per second is plenty.
+            let now = Instant::now();
+            if this
+                .focus_refresh_at
+                .map_or(true, |last| now.duration_since(last) >= Duration::from_secs(1))
+            {
+                this.focus_refresh_at = Some(now);
+                this.refresh_all(false, cx);
             }
         })
         .detach();
@@ -655,6 +678,10 @@ impl EchoApp {
         }
         let token_git = self.ensure_git();
         let known_head = self.head.clone();
+        // Background refreshes are often triggered by focus changes where the
+        // list contents did not actually change. Keep the reader's scroll
+        // position instead of jumping back to the top.
+        let keep_changes_scroll = (!show_busy).then_some(self.changes.scroll);
         // A manual refresh should also refresh relative commit dates even when
         // HEAD has not moved; background refreshes reuse the cached history.
         let force_history = show_busy;
@@ -701,6 +728,9 @@ impl EchoApp {
                 }
                 this.branches = br;
                 this.populate_changes(show_busy, cx);
+                if let Some(scroll) = keep_changes_scroll {
+                    this.changes.scroll = scroll;
+                }
                 if history_changed {
                     this.populate_history(cx);
                 }
@@ -1746,6 +1776,7 @@ impl EchoApp {
             self.settings.theme,
             &self.settings.custom_theme,
             self.settings.auto_update,
+            self.settings.refresh_on_focus,
         );
     }
 }
@@ -1823,6 +1854,7 @@ impl EchoApp {
         let theme = self.settings.theme;
         let custom = self.settings.custom_theme;
         let auto_update = self.settings.auto_update;
+        let refresh_on_focus = self.settings.refresh_on_focus;
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
@@ -1844,6 +1876,7 @@ impl EchoApp {
                     theme,
                     custom,
                     auto_update,
+                    refresh_on_focus,
                     Some(main.clone()),
                     window,
                     cx,

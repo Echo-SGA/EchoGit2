@@ -5,6 +5,12 @@ All notable changes to EchoGit2 are documented here. Versions follow
 
 ## [Unreleased]
 
+### Added
+
+- The main window refreshes the working tree, branches and commit history when
+  it regains focus, so switching back from a terminal or editor shows current
+  state. This can be turned off in **Settings → General**.
+
 ## [1.5.2] - 2026-12-04
 
 ### Added

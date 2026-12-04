@@ -51,6 +51,7 @@ pub struct Settings {
     pub theme: ThemeKind,
     pub custom_theme: Palette,
     pub auto_update: bool,
+    pub refresh_on_focus: bool,
     pub layout_saved: bool,
 }
 
@@ -66,6 +67,7 @@ impl Default for Settings {
             theme: ThemeKind::Default,
             custom_theme: Palette::DEFAULT,
             auto_update: true,
+            refresh_on_focus: true,
             layout_saved: false,
         }
     }
@@ -128,6 +130,7 @@ pub fn load_settings() -> Settings {
                 }
             }
             "autoUpdate" => s.auto_update = v != "0",
+            "refreshOnFocus" => s.refresh_on_focus = v != "0",
             "windowLayout" => s.layout_saved = v == "1",
             "lastRepo" => {
                 let p = v.to_string();
@@ -159,10 +162,11 @@ pub fn save_settings(
     theme: ThemeKind,
     custom_theme: &Palette,
     auto_update: bool,
+    refresh_on_focus: bool,
 ) {
     ensure_data_dir();
     let mut text = format!(
-        "lastRepo={}\nw={}\nh={}\nmax={}\nsplit={}\nhelpLang={}\ntheme={}\nautoUpdate={}\nwindowLayout=1\n",
+        "lastRepo={}\nw={}\nh={}\nmax={}\nsplit={}\nhelpLang={}\ntheme={}\nautoUpdate={}\nrefreshOnFocus={}\nwindowLayout=1\n",
         last_repo.unwrap_or(""),
         width.round() as i32,
         height.round() as i32,
@@ -170,7 +174,8 @@ pub fn save_settings(
         split,
         help_lang,
         theme.key(),
-        if auto_update { "1" } else { "0" }
+        if auto_update { "1" } else { "0" },
+        if refresh_on_focus { "1" } else { "0" }
     );
     for role in ThemeRole::ALL {
         text.push_str(&format!("custom.{}={:06x}\n", role.key(), role.get(custom_theme)));

@@ -56,6 +56,7 @@ pub struct SettingsView {
     theme: ThemeKind,
     custom: Palette,
     auto_update: bool,
+    refresh_on_focus: bool,
     page: SettingsPage,
     role: ThemeRole,
     tracks: [Rc<Cell<(f32, f32)>>; 3],
@@ -70,6 +71,7 @@ impl SettingsView {
         theme: ThemeKind,
         custom: Palette,
         auto_update: bool,
+        refresh_on_focus: bool,
         main: Option<WeakEntity<EchoApp>>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -79,6 +81,7 @@ impl SettingsView {
             theme,
             custom,
             auto_update,
+            refresh_on_focus,
             page: SettingsPage::General,
             role: ThemeRole::Bg,
             tracks: std::array::from_fn(|_| Rc::new(Cell::new((0.0, 1.0)))),
@@ -98,10 +101,12 @@ impl SettingsView {
         let theme = self.theme;
         let custom = self.custom;
         let auto_update = self.auto_update;
+        let refresh_on_focus = self.refresh_on_focus;
         let _ = main.update(cx, move |app, app_cx| {
             app.settings.theme = theme;
             app.settings.custom_theme = custom;
             app.settings.auto_update = auto_update;
+            app.settings.refresh_on_focus = refresh_on_focus;
             if save {
                 app.persist_settings();
             }
@@ -113,6 +118,12 @@ impl SettingsView {
         self.auto_update = enabled;
         self.sync_main(cx, true);
         cx.refresh_windows();
+        cx.notify();
+    }
+
+    fn set_refresh_on_focus(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.refresh_on_focus = enabled;
+        self.sync_main(cx, true);
         cx.notify();
     }
 
@@ -809,6 +820,38 @@ impl SettingsView {
                                     .child(
                                         "Check GitHub on startup and install new releases automatically. \
                                          When off, use the button below to check by hand.",
+                                    ),
+                            ),
+                    )
+                    .child(div().h(px(1.0)).w_full().bg(rgb(c_border())))
+                    .child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .gap(px(12.0))
+                            .child(
+                                div()
+                                    .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                                        this.set_refresh_on_focus(!this.refresh_on_focus, cx);
+                                    }))
+                                    .child(checkbox(
+                                        "chk-refresh-focus",
+                                        "Refresh when the window regains focus",
+                                        self.refresh_on_focus,
+                                        true,
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .pt(px(2.0))
+                                    .text_size(UI_SMALL)
+                                    .text_color(rgb(c_muted()))
+                                    .line_height(px(18.0))
+                                    .child(
+                                        "Re-read the working tree and branches when you switch \
+                                         back to EchoGit2 from another app.",
                                     ),
                             ),
                     )
