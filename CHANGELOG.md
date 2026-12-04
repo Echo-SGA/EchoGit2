@@ -11,6 +11,11 @@ All notable changes to EchoGit2 are documented here. Versions follow
   it regains focus, so switching back from a terminal or editor shows current
   state. This can be turned off in **Settings → General**.
 
+### Fixed
+
+- Checkbox check marks are drawn as a centred icon instead of a clipped text
+  glyph, so they no longer look squished.
+
 ## [1.5.2] - 2026-12-04
 
 ### Added

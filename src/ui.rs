@@ -239,6 +239,9 @@ pub fn text_width(
 
 // ---------------------------------------------------------------- checkbox
 
+/// Check mark icon for [`checkbox`], tinted with the control's text colour.
+const CHECK_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M3.2 8.4l3.1 3.1 6.5-7" fill="none" stroke="#000" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
+
 pub fn checkbox(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -262,24 +265,15 @@ pub fn checkbox(
         .bg(rgb(fill))
         .border_1()
         .border_color(rgb(stroke))
+        .flex()
+        .items_center()
+        .justify_center()
         .when(checked, |d| {
             d.child(
-                div()
-                    .absolute()
-                    .left(px(3.0))
-                    .top(px(3.0))
-                    .w(px(8.0))
-                    .h(px(8.0))
-                    .child(
-                        // A check mark drawn from two rotated bars is overkill; the
-                        // original glyph is a polyline, so use a text tick in the
-                        // same ink color.
-                        div()
-                            .text_size(px(10.0))
-                            .text_color(rgb(0x0a1220))
-                            .font_weight(FontWeight::BOLD)
-                            .child("\u{2713}"),
-                    ),
+                svg()
+                    .data(CHECK_SVG)
+                    .size(px(10.0))
+                    .text_color(rgb(0x0a1220)),
             )
         });
     div()
