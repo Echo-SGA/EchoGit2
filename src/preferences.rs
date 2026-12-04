@@ -102,11 +102,19 @@ impl SettingsView {
         let custom = self.custom;
         let auto_update = self.auto_update;
         let refresh_on_focus = self.refresh_on_focus;
+        let new_palette = crate::theme::palette();
         let _ = main.update(cx, move |app, app_cx| {
             app.settings.theme = theme;
             app.settings.custom_theme = custom;
             app.settings.auto_update = auto_update;
             app.settings.refresh_on_focus = refresh_on_focus;
+            if app.theme_palette != new_palette {
+                let old_palette = app.theme_palette;
+                app.console.recolor(&old_palette, &new_palette);
+                app.diff.recolor(&old_palette, &new_palette);
+                app.commit_diff.recolor(&old_palette, &new_palette);
+                app.theme_palette = new_palette;
+            }
             if save {
                 app.persist_settings();
             }

@@ -439,6 +439,18 @@ pub fn palette() -> Palette {
     current_lock().read().map(|palette| *palette).unwrap_or(Palette::DEFAULT)
 }
 
+/// Re-map a colour that was stored while `old` was active to the matching
+/// role in `new`. Console output and already-parsed diffs cache raw colours, so
+/// they need this when the user switches themes.
+pub fn remap_cached_color(color: u32, old: &Palette, new: &Palette) -> u32 {
+    for role in ThemeRole::ALL {
+        if role.get(old) == color {
+            return role.get(new);
+        }
+    }
+    color
+}
+
 pub fn set_palette(palette: Palette) {
     if let Ok(mut current) = current_lock().write() {
         *current = palette;

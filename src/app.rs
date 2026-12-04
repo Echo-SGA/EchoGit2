@@ -183,6 +183,16 @@ impl DocView {
         self.recalc_width();
     }
 
+    /// Keep already-parsed diff/conflict colours readable after a theme switch.
+    pub fn recolor(&mut self, old: &Palette, new: &Palette) {
+        for line in &mut self.lines {
+            line.color = crate::theme::remap_cached_color(line.color, old, new);
+            if let Some(bg) = line.bg.as_mut() {
+                *bg = crate::theme::remap_cached_color(*bg, old, new);
+            }
+        }
+    }
+
     fn recalc_width(&mut self) {
         let widest = self
             .lines
@@ -381,6 +391,7 @@ pub struct EchoApp {
     pub focus: Focus,
     pub focus_handle: FocusHandle,
     pub settings: Settings,
+    pub theme_palette: Palette,
     pub diff_host_h: Rc<Cell<f32>>,
     pub history_host_h: Rc<Cell<f32>>,
     pub window_size: Size<Pixels>,
@@ -455,6 +466,7 @@ impl EchoApp {
             focus: Focus::None,
             focus_handle,
             settings: settings.clone(),
+            theme_palette: crate::theme::palette(),
             diff_host_h: Rc::new(Cell::new(0.0)),
             history_host_h: Rc::new(Cell::new(0.0)),
             window_size,

@@ -90,6 +90,17 @@ impl Console {
         self.scroll = 0.0;
     }
 
+    /// Recolour existing output after a theme change. Runs keep their role
+    /// instead of staying locked to the palette that was active when they were
+    /// printed.
+    pub fn recolor(&mut self, old: &theme::Palette, new: &theme::Palette) {
+        for line in &mut self.lines {
+            for (_, color) in &mut line.runs {
+                *color = theme::remap_cached_color(*color, old, new);
+            }
+        }
+    }
+
     pub fn banner(&mut self) {
         self.clear();
         self.write_line("EchoGit2 console", theme::c_accent());

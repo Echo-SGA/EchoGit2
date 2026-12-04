@@ -187,6 +187,25 @@ fn console_backspace_and_stderr_base_color() {
 }
 
 #[test]
+fn cached_console_and_diff_colors_follow_theme_changes() {
+    let old = theme::Palette::DEFAULT;
+    let new = theme::Palette::FREEZING_WHITE;
+
+    let mut console = Console::default();
+    console.write_line("plain", old.text);
+    console.write_line("error", old.red);
+    console.recolor(&old, &new);
+    assert_eq!(console.lines[0].runs[0].1, new.text);
+    assert_eq!(console.lines[1].runs[0].1, new.red);
+
+    let mut doc = DocView::message("message", old.muted);
+    doc.recolor(&old, &new);
+    assert_eq!(doc.lines[0].color, new.muted);
+
+    assert_eq!(theme::remap_cached_color(0x123456, &old, &new), 0x123456);
+}
+
+#[test]
 fn console_trim_drops_old_output_and_keeps_the_tail() {
     let mut c = Console::default();
     let chunk = "line 0123456789\n".repeat(1_000);

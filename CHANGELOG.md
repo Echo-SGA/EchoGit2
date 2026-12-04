@@ -5,6 +5,12 @@ All notable changes to EchoGit2 are documented here. Versions follow
 
 ## [Unreleased]
 
+### Fixed
+
+- Console output and open diffs now follow the current theme colours when you
+  switch themes, so text written under a dark theme stays readable in the light
+  theme instead of remaining pale.
+
 ## [1.5.3] - 2026-12-04
 
 ### Added
