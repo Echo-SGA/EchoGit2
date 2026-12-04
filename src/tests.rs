@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::conflict::{self, ConflictDoc, EncodingKind, LineKind};
 use crate::branches::{self, BranchSort};
-use crate::app::{doc_line_width, DocView};
+use crate::app::{clone_folder_name, doc_line_width, DocView};
 use crate::console::{Console, OUTPUT_CAP};
 use crate::diff::{self, DiffKind};
 use crate::git::{self, BranchInfo, ChangeItem, GitClient, RepoStatus};
@@ -769,6 +769,65 @@ fn parse_branches_accepts_crlf_output() {
     assert_eq!(list[0].when, "3 days ago");
     assert_eq!(list[0].subject, "initial");
     assert_eq!(list[1].subject, "work in progress");
+}
+
+// ---------------------------------------------------------------- stashes / clone
+
+#[test]
+fn parse_stashes_reads_selector_subject_and_age() {
+    let out = concat!(
+        "stash@{0}\0WIP on main: 1234 note\02 minutes ago\r\n",
+        "stash@{1}\0On feature: keep this\0yesterday\n",
+        "\n",
+        "\0no selector\0ignored\n",
+    );
+    let list = git::parse_stashes(out);
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0].selector, "stash@{0}");
+    assert_eq!(list[0].subject, "WIP on main: 1234 note");
+    assert_eq!(list[0].when, "2 minutes ago");
+    assert_eq!(list[1].selector, "stash@{1}");
+    assert_eq!(list[1].subject, "On feature: keep this");
+    assert_eq!(list[1].when, "yesterday");
+}
+
+#[test]
+fn git_stash_list_and_pop_roundtrip() {
+    let repo = TempRepo::new("stash-roundtrip");
+    init_repo(&repo);
+    let git = repo.git();
+    repo.write("a.txt", "one\n");
+    assert!(git.stage("a.txt").ok());
+    assert!(git.run_args(&["commit", "-m", "base"]).ok());
+    repo.write("a.txt", "two\n");
+    repo.write("new.txt", "new\n");
+
+    assert!(git.run("stash push --include-untracked -m \"work in progress\"").ok());
+    let list = git.get_stashes();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].selector, "stash@{0}");
+    assert!(list[0].subject.starts_with("On "));
+    assert!(list[0].subject.ends_with("work in progress"));
+    assert!(!list[0].when.is_empty());
+    assert!(!repo.path("new.txt").exists(), "untracked file is stashed");
+
+    assert!(git.run("stash pop").ok());
+    assert!(git.get_stashes().is_empty());
+    assert_eq!(repo.read("a.txt"), "two\n");
+    assert_eq!(repo.read("new.txt"), "new\n");
+}
+
+#[test]
+fn clone_folder_name_handles_url_shapes() {
+    assert_eq!(clone_folder_name("https://github.com/user/repo.git"), "repo");
+    assert_eq!(clone_folder_name("https://github.com/user/repo/"), "repo");
+    assert_eq!(clone_folder_name("https://github.com/user/repo.git?ref=main"), "repo");
+    assert_eq!(clone_folder_name("git@github.com:user/my-repo.git"), "my-repo");
+    assert_eq!(clone_folder_name("ssh://git@host/user/Repo"), "Repo");
+    assert_eq!(clone_folder_name("https://host/user/repo..."), "repo");
+    assert_eq!(clone_folder_name("https://host/user/re<po>"), "re-po-");
+    assert_eq!(clone_folder_name("   "), "repository");
+    assert_eq!(clone_folder_name(""), "repository");
 }
 
 #[test]

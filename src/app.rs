@@ -10,7 +10,7 @@ use gpui_kit::*;
 use crate::conflict::{self, Choice, ConflictDoc, DocMode};
 use crate::console::{self, Console, ConsoleEvent};
 use crate::diff;
-use crate::git::{self, ChangeItem, CommitInfo, GitClient, RepoStatus};
+use crate::git::{self, ChangeItem, CommitInfo, GitClient, RepoStatus, StashInfo};
 use crate::settings::{self, Settings};
 use crate::theme::*;
 use crate::ui::*;
@@ -227,6 +227,39 @@ pub fn doc_line_width(text: &str) -> f32 {
     cols as f32 * MONO_ADVANCE
 }
 
+/// Derive a safe folder name from a clone URL. Handles HTTPS and scp-like
+/// SSH URLs (`git@host:user/repo.git`) and strips the `.git` suffix.
+pub fn clone_folder_name(url: &str) -> String {
+    let trimmed = url.trim().trim_end_matches(['/', '\\']);
+    let trimmed = trimmed
+        .split(|c| c == '?' || c == '#')
+        .next()
+        .unwrap_or(trimmed);
+    let trimmed = trimmed.trim_end_matches(['/', '\\']);
+    let trimmed = trimmed.strip_suffix(".git").unwrap_or(trimmed);
+    let base = trimmed
+        .rsplit(['/', '\\', ':'])
+        .next()
+        .unwrap_or(trimmed);
+    let mut name: String = base
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+            {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
+    name = name.trim().trim_matches('.').trim().to_string();
+    if name.is_empty() {
+        "repository".to_string()
+    } else {
+        name
+    }
+}
+
 pub const ROW_H: f32 = 17.0;
 
 #[derive(Clone, Debug, Default)]
@@ -250,10 +283,16 @@ impl ListState {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum MenuAction {
+    OpenRepo,
+    CloneRepo,
     NewBranch,
     BranchInspector,
     Fetch,
     Checkout(String),
+    StashApply(String),
+    StashPop(String),
+    StashDrop(String),
+    CopyText(String),
     Stage,
     Unstage,
     Discard,
@@ -308,6 +347,12 @@ pub enum Pending {
     InitRepo(String),
     Discard(ChangeItem),
     KeepDeleted(String),
+    MergeBranch(String),
+    RenameBranch(String),
+    DeleteBranch(String),
+    CloneRepo,
+    StashSave,
+    DropStash(String),
     RestoreOriginal,
     CloseResolver,
     Quit,
@@ -360,6 +405,9 @@ pub struct EchoApp {
     pub sel_change: Option<usize>,
     pub history: ListState,
     pub sel_commit: Option<usize>,
+    pub stashes: Vec<StashInfo>,
+    pub stash: ListState,
+    pub sel_stash: Option<usize>,
     pub recent: ListState,
     pub recent_paths: Vec<String>,
     pub recent_sel: Option<usize>,
@@ -376,6 +424,8 @@ pub struct EchoApp {
     pub console_scroll: ListState,
     pub console_started: Option<Instant>,
     pub console_finished_toast: Option<String>,
+    /// Repository to open after a console command succeeds (used by clone).
+    pub console_open_after: Option<String>,
 
     pub split: f32,
     pub history_split: f32,
@@ -440,6 +490,9 @@ impl EchoApp {
             sel_change: None,
             history: ListState::default(),
             sel_commit: None,
+            stashes: Vec::new(),
+            stash: ListState::default(),
+            sel_stash: None,
             recent: ListState::default(),
             recent_paths: Vec::new(),
             recent_sel: None,
@@ -453,6 +506,7 @@ impl EchoApp {
             console_scroll: ListState::default(),
             console_started: None,
             console_finished_toast: None,
+            console_open_after: None,
             split: settings.split.map(|v| v as f32).unwrap_or(-1.0),
             history_split: 0.52,
             drag_split: None,
@@ -620,6 +674,9 @@ impl EchoApp {
         self.head = None;
         self.diff_key = None;
         self.sel_change = None;
+        self.stashes.clear();
+        self.sel_stash = None;
+        self.stash.scroll = 0.0;
         self.diff = DocView::message("Select a changed file to view its diff.", c_muted());
         self.commit_diff = DocView::message("Select a commit to see its details.", c_muted());
         self.split = -1.0;
@@ -694,11 +751,15 @@ impl EchoApp {
         // list contents did not actually change. Keep the reader's scroll
         // position instead of jumping back to the top.
         let keep_changes_scroll = (!show_busy).then_some(self.changes.scroll);
+        let selected_stash = self
+            .sel_stash
+            .and_then(|i| self.stashes.get(i))
+            .map(|s| s.selector.clone());
         // A manual refresh should also refresh relative commit dates even when
         // HEAD has not moved; background refreshes reuse the cached history.
         let force_history = show_busy;
         cx.spawn(async move |this, cx| {
-            let (st, head, log, br) = cx
+            let (st, head, log, br, stash) = cx
                 .background_executor()
                 .spawn(async move {
                     // Resolve HEAD first, then run the read-only queries that
@@ -713,6 +774,7 @@ impl EchoApp {
                     std::thread::scope(|scope| {
                         let status = scope.spawn(|| token_git.get_status());
                         let branches = scope.spawn(|| token_git.get_branches());
+                        let stash = scope.spawn(|| token_git.get_stashes());
                         let log = if need_log {
                             Some(scope.spawn(|| token_git.get_log(250)))
                         } else {
@@ -723,6 +785,7 @@ impl EchoApp {
                             head,
                             log.map(|handle| handle.join().unwrap_or_default()),
                             branches.join().unwrap_or_default(),
+                            stash.join().unwrap_or_default(),
                         )
                     })
                 })
@@ -739,6 +802,12 @@ impl EchoApp {
                     this.commits = log;
                 }
                 this.branches = br;
+                this.stashes = stash;
+                this.sel_stash = selected_stash
+                    .and_then(|sel| this.stashes.iter().position(|s| s.selector == sel));
+                if this.sel_stash.is_none() && !this.stashes.is_empty() {
+                    this.sel_stash = Some(0);
+                }
                 this.populate_changes(show_busy, cx);
                 if let Some(scroll) = keep_changes_scroll {
                     this.changes.scroll = scroll;
@@ -965,7 +1034,7 @@ impl EchoApp {
 
     // ------------------------------------------------------------ git actions
 
-    fn run_git_action(&mut self, args: String, ok_message: Option<String>, cx: &mut Context<Self>) {
+    pub(crate) fn run_git_action(&mut self, args: String, ok_message: Option<String>, cx: &mut Context<Self>) {
         let Some(root) = self.repo.clone() else { return };
         if self.busy {
             return;
@@ -1183,6 +1252,201 @@ impl EchoApp {
         cx.notify();
     }
 
+    pub fn show_open_menu_at(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
+        let menu = Menu::new(x, y)
+            .item("Open repository\u{2026}", MenuAction::OpenRepo)
+            .item("Clone repository\u{2026}", MenuAction::CloneRepo);
+        self.menu = Some(menu);
+        cx.notify();
+    }
+
+    pub fn prompt_clone(&mut self, cx: &mut Context<Self>) {
+        self.prompt(
+            "Clone repository",
+            "Paste the repository URL (HTTPS or SSH). You will choose a destination folder next.",
+            "",
+            Pending::CloneRepo,
+            cx,
+        );
+    }
+
+    pub fn choose_clone_destination(&mut self, url: &str, cx: &mut Context<Self>) {
+        let url = url.trim();
+        if url.is_empty() {
+            self.show_error(
+                "Clone repository",
+                "Enter a repository URL before choosing a destination.",
+                None,
+                cx,
+            );
+            return;
+        }
+        let start = self
+            .repo
+            .clone()
+            .or_else(|| std::env::var("USERPROFILE").ok())
+            .unwrap_or_default();
+        let Some(parent) = rfd::FileDialog::new()
+            .set_title("Choose where to clone")
+            .set_directory(start)
+            .pick_folder()
+        else {
+            return;
+        };
+        let target = parent.join(clone_folder_name(url));
+        if target.exists() {
+            self.show_error(
+                "Folder already exists",
+                &format!(
+                    "\"{}\" already exists. Choose a different parent folder.",
+                    target.display()
+                ),
+                None,
+                cx,
+            );
+            return;
+        }
+        self.clone_repo(url.to_string(), target, cx);
+    }
+
+    fn clone_repo(&mut self, url: String, target: std::path::PathBuf, cx: &mut Context<Self>) {
+        if self.busy || self.console.running {
+            self.toast("Another operation is already running", true, cx);
+            return;
+        }
+        let Some(parent) = target.parent() else { return };
+        let parent = parent.to_string_lossy().into_owned();
+        let target = target.to_string_lossy().into_owned();
+        self.tab = 2;
+        self.focus = Focus::Console;
+        self.console.work_dir = parent;
+        self.console_open_after = None;
+        self.set_working(true, Some("Cloning repository\u{2026}".into()), cx);
+        let cmd = format!(
+            "git clone --progress -- {} {}",
+            git::quote(&url),
+            git::quote(&target)
+        );
+        self.start_console(cmd, Some(format!("Cloned into {target}")), cx);
+        if self.console.running {
+            self.console_open_after = Some(target);
+        } else {
+            self.set_working(false, None, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn confirm_merge_branch(&mut self, branch: String, cx: &mut Context<Self>) {
+        let current = self
+            .status
+            .as_ref()
+            .map(|s| s.branch.clone())
+            .unwrap_or_default();
+        if current.is_empty() || current == branch {
+            self.toast("Switch to a branch before merging", true, cx);
+            return;
+        }
+        self.confirm(
+            "Merge branch",
+            &format!("Merge \"{branch}\" into the current branch \"{current}\"?"),
+            "Merge",
+            false,
+            Pending::MergeBranch(branch),
+            cx,
+        );
+    }
+
+    pub fn prompt_rename_branch(&mut self, branch: String, cx: &mut Context<Self>) {
+        if branch.is_empty() {
+            return;
+        }
+        let message = format!("New name for \"{branch}\":");
+        let initial = branch.clone();
+        self.prompt(
+            "Rename branch",
+            &message,
+            &initial,
+            Pending::RenameBranch(branch),
+            cx,
+        );
+    }
+
+    pub fn confirm_delete_branch(&mut self, branch: String, cx: &mut Context<Self>) {
+        let current = self
+            .status
+            .as_ref()
+            .map(|s| s.branch.clone())
+            .unwrap_or_default();
+        if current == branch {
+            self.toast("Cannot delete the current branch", true, cx);
+            return;
+        }
+        self.confirm(
+            "Delete branch",
+            &format!(
+                "Delete the local branch \"{branch}\"?\n\nGit only allows this when the branch is fully merged."
+            ),
+            "Delete",
+            true,
+            Pending::DeleteBranch(branch),
+            cx,
+        );
+    }
+
+    pub fn prompt_stash_save(&mut self, cx: &mut Context<Self>) {
+        if self
+            .status
+            .as_ref()
+            .map(|s| s.items.is_empty())
+            .unwrap_or(true)
+        {
+            self.toast("No changes to stash", true, cx);
+            return;
+        }
+        self.prompt(
+            "Stash changes",
+            "Add a note for this stash (optional):",
+            "",
+            Pending::StashSave,
+            cx,
+        );
+    }
+
+    pub fn do_stash_save(&mut self, note: &str, cx: &mut Context<Self>) {
+        let note = note.trim();
+        let cmd = if note.is_empty() {
+            "stash push --include-untracked".to_string()
+        } else {
+            format!("stash push --include-untracked -m {}", git::quote(note))
+        };
+        self.run_git_action(cmd, Some("Changes stashed".into()), cx);
+    }
+
+    pub fn show_stash_menu_at(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
+        let Some(stash) = self.sel_stash.and_then(|i| self.stashes.get(i)).cloned() else {
+            return;
+        };
+        let menu = Menu::new(x, y)
+            .item("Apply stash", MenuAction::StashApply(stash.selector.clone()))
+            .item("Pop stash", MenuAction::StashPop(stash.selector.clone()))
+            .item("Drop stash\u{2026}", MenuAction::StashDrop(stash.selector.clone()))
+            .separator()
+            .item("Copy stash name", MenuAction::CopyText(stash.selector));
+        self.menu = Some(menu);
+        cx.notify();
+    }
+
+    pub fn confirm_drop_stash(&mut self, selector: String, cx: &mut Context<Self>) {
+        self.confirm(
+            "Drop stash",
+            &format!("Drop \"{selector}\"? This cannot be undone."),
+            "Drop",
+            true,
+            Pending::DropStash(selector),
+            cx,
+        );
+    }
+
     pub fn run_console_command(&mut self, cmd: String, ok_text: Option<String>, cx: &mut Context<Self>) {
         if self.repo.is_none() || self.busy {
             return;
@@ -1319,7 +1583,15 @@ impl EchoApp {
             }
         }
         self.console_finished_toast = None;
-        if self.repo.is_some() {
+        if let Some(target) = self.console_open_after.take() {
+            if code == 0 && git::resolve_root(&target).is_some() {
+                self.tab = 0;
+                self.focus = Focus::None;
+                self.open_repo(&target, cx, false);
+            } else {
+                self.set_working(false, None, cx);
+            }
+        } else if self.repo.is_some() {
             // refresh_all clears the busy state when it finishes, so the
             // loading indicator stays alive through the follow-up refresh.
             self.refresh_all(false, cx);
@@ -1412,12 +1684,59 @@ impl EchoApp {
             );
             return;
         }
+        let prompt_text = modal
+            .prompt
+            .as_ref()
+            .map(|edit| edit.text.trim().to_string())
+            .unwrap_or_default();
         if modal.prompt.is_some() {
             self.focus = Focus::None;
         }
         match modal.pending {
             Some(Pending::InitRepo(path)) => {
                 self.init_repo(&path, cx);
+            }
+            Some(Pending::CloneRepo) => {
+                self.choose_clone_destination(&prompt_text, cx);
+            }
+            Some(Pending::MergeBranch(branch)) => {
+                self.run_git_action(
+                    format!("merge {}", git::quote(&branch)),
+                    Some(format!("Merged {branch}")),
+                    cx,
+                );
+            }
+            Some(Pending::RenameBranch(old)) => {
+                let name = prompt_text;
+                if name.is_empty() || name == old {
+                    return;
+                }
+                if name.contains(' ') {
+                    self.show_error("Invalid name", "Branch names cannot contain spaces.", None, cx);
+                    return;
+                }
+                self.run_git_action(
+                    format!("branch -m {} {}", git::quote(&old), git::quote(&name)),
+                    Some(format!("Renamed {old} to {name}")),
+                    cx,
+                );
+            }
+            Some(Pending::DeleteBranch(branch)) => {
+                self.run_git_action(
+                    format!("branch -d {}", git::quote(&branch)),
+                    Some(format!("Deleted {branch}")),
+                    cx,
+                );
+            }
+            Some(Pending::StashSave) => {
+                self.do_stash_save(&prompt_text, cx);
+            }
+            Some(Pending::DropStash(selector)) => {
+                self.run_git_action(
+                    format!("stash drop {}", git::quote(&selector)),
+                    Some("Stash dropped".into()),
+                    cx,
+                );
             }
             Some(Pending::Discard(item)) => {
                 self.do_discard(item, cx);
@@ -1541,6 +1860,12 @@ impl EchoApp {
                 }
                 "3" => {
                     self.tab = 2;
+                    cx.notify();
+                    return true;
+                }
+                "4" => {
+                    self.tab = 3;
+                    self.focus = Focus::None;
                     cx.notify();
                     return true;
                 }

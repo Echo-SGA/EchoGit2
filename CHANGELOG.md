@@ -5,6 +5,17 @@ All notable changes to EchoGit2 are documented here. Versions follow
 
 ## [Unreleased]
 
+### Added
+
+- Clone a repository from the start screen or the new **Open repo** dropdown:
+  paste an HTTPS or SSH URL, pick a destination folder, and watch `git clone`
+  progress in the Console. The cloned repository opens automatically.
+- Branch management from the branch inspector's **Actions** dropdown: switch,
+  merge into the current branch, rename, delete and copy the branch name.
+- A **Stash** tab with **Save changes** and an **Actions** dropdown for apply,
+  pop and drop. Untracked files are included when saving.
+- `Ctrl+4` opens the Stash tab.
+
 ## [1.5.4] - 2026-12-04
 
 ### Fixed

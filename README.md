@@ -40,15 +40,20 @@ in the repository's git history.
 - Right-click actions: open file, reveal in Explorer, copy path.
 
 ### Commits and branches
+- Clone a repository from the start screen or the **Open repo** dropdown, with
+  live `git clone` progress in the Console.
 - Commit message box with **Ctrl+Enter** to commit.
 - Amend the last commit.
 - Branch dropdown with the current branch checked; switch branches in one click.
 - Branch inspector window with search, a single-author filter grouped by GitHub
   login, sorting by last update, author or name, and a scrollbar; your branches
   are highlighted.
+- Branch **Actions** dropdown to switch, merge, rename, delete or copy a branch.
 - Create a new branch from HEAD.
 - History list with hash, subject, author and relative time; full commit detail
   and diff below.
+- **Stash** tab to save changes (including untracked files), then apply, pop or
+  drop a stash from one **Actions** dropdown.
 
 ### Interactive console
 - A real shell: every command goes through `cmd.exe` in the repository

@@ -24,6 +24,19 @@ const AUTHOR_MENU_W: f32 = 260.0;
 const AUTHOR_MENU_INNER_W: f32 = 254.0;
 const AUTHOR_MENU_MAX_H: f32 = 300.0;
 const AUTHOR_MENU_PAD_Y: f32 = 10.0;
+const ACTION_ROW_H: f32 = 28.0;
+const ACTION_HEADER_H: f32 = 22.0;
+const ACTION_MENU_W: f32 = 250.0;
+const ACTION_MENU_INNER_W: f32 = 244.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BranchAction {
+    Switch,
+    Merge,
+    Rename,
+    Delete,
+    CopyName,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BranchSort {
@@ -266,6 +279,7 @@ pub struct BranchInspector {
     filter_author: Option<String>,
     author_menu: bool,
     author_scroll: f32,
+    actions_menu: bool,
     sort: BranchSort,
     desc: bool,
     selected: usize,
@@ -309,6 +323,7 @@ impl BranchInspector {
             filter_author: None,
             author_menu: false,
             author_scroll: 0.0,
+            actions_menu: false,
             sort: BranchSort::Updated,
             desc: true,
             selected: 0,
@@ -464,9 +479,10 @@ impl BranchInspector {
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
-        if self.author_menu {
+        if self.author_menu || self.actions_menu {
             if key == "escape" {
                 self.author_menu = false;
+                self.actions_menu = false;
                 cx.notify();
             }
             return;
@@ -590,6 +606,7 @@ impl BranchInspector {
                     .when(self.loading, |d| d.child(loading_dots(3.0, c_accent()))),
             )
             .child(self.author_button(cx))
+            .child(self.actions_button(cx))
             .child(
                 div()
                     .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
@@ -664,9 +681,30 @@ impl BranchInspector {
         )
         .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
             this.author_menu = !this.author_menu;
+            this.actions_menu = false;
             if this.author_menu {
                 this.author_scroll = 0.0;
             }
+            cx.notify();
+        }))
+    }
+
+    fn actions_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let enabled = self.rows.get(self.selected).is_some();
+        button(
+            "branch-actions",
+            "Actions  \u{25be}",
+            BtnKind::Subtle,
+            true,
+            enabled,
+            Some(28.0),
+        )
+        .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
+            if this.rows.get(this.selected).is_none() {
+                return;
+            }
+            this.actions_menu = !this.actions_menu;
+            this.author_menu = false;
             cx.notify();
         }))
     }
@@ -927,6 +965,145 @@ impl BranchInspector {
         dropdown_enter("branch-author-menu-pop", menu)
     }
 
+    fn actions_picker(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let branch = self
+            .rows
+            .get(self.selected)
+            .and_then(|&index| self.branches.get(index))
+            .cloned();
+
+        let mut items: Vec<(BranchAction, &'static str)> = Vec::new();
+        let mut name = String::new();
+        let mut switch_name = String::new();
+        if let Some(branch) = &branch {
+            name = branch.name.clone();
+            switch_name = if branch.is_remote {
+                name.split_once('/')
+                    .map(|(_, rest)| rest.to_string())
+                    .unwrap_or_else(|| name.clone())
+            } else {
+                name.clone()
+            };
+            if !branch.is_current {
+                items.push((BranchAction::Switch, "Switch to branch"));
+                items.push((BranchAction::Merge, "Merge into current branch"));
+            }
+            if !branch.is_remote {
+                items.push((BranchAction::Rename, "Rename branch\u{2026}"));
+                if !branch.is_current {
+                    items.push((BranchAction::Delete, "Delete branch\u{2026}"));
+                }
+            }
+            items.push((BranchAction::CopyName, "Copy branch name"));
+        }
+
+        let row_count = items.len().max(1);
+        let content_h = 10.0 + ACTION_HEADER_H + row_count as f32 * ACTION_ROW_H;
+        let mut inner = div()
+            .absolute()
+            .left(px(3.0))
+            .top(px(5.0))
+            .w(px(ACTION_MENU_INNER_W))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .h(px(ACTION_HEADER_H))
+                    .px(px(8.0))
+                    .flex()
+                    .items_center()
+                    .font_family(UI_SEMI_FAMILY)
+                    .text_size(px(9.0))
+                    .text_color(rgb(c_faint()))
+                    .child("BRANCH ACTIONS"),
+            );
+
+        if items.is_empty() {
+            inner = inner.child(
+                div()
+                    .h(px(ACTION_ROW_H))
+                    .px(px(8.0))
+                    .flex()
+                    .items_center()
+                    .text_size(UI_SMALL)
+                    .text_color(rgb(c_faint()))
+                    .child("No branch selected"),
+            );
+        }
+
+        for (index, (action, label)) in items.into_iter().enumerate() {
+            let name = name.clone();
+            let switch_name = switch_name.clone();
+            inner = inner.child(
+                div()
+                    .id(("branch-action", index))
+                    .h(px(ACTION_ROW_H))
+                    .w_full()
+                    .px(px(8.0))
+                    .rounded(px(4.0))
+                    .flex()
+                    .items_center()
+                    .when(action == BranchAction::Delete, |d| d.text_color(rgb(c_red())))
+                    .hover(|s| s.bg(rgb(c_surface3())))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            this.actions_menu = false;
+                            window.remove_window();
+                            let Some(main) = &this.main else { return };
+                            match action {
+                                BranchAction::Switch => {
+                                    let target = switch_name.clone();
+                                    let _ = main.update(cx, |app, cx| app.checkout(&target, cx));
+                                }
+                                BranchAction::Merge => {
+                                    let target = name.clone();
+                                    let _ = main.update(cx, |app, cx| {
+                                        app.confirm_merge_branch(target, cx)
+                                    });
+                                }
+                                BranchAction::Rename => {
+                                    let target = name.clone();
+                                    let _ = main.update(cx, |app, cx| {
+                                        app.prompt_rename_branch(target, cx)
+                                    });
+                                }
+                                BranchAction::Delete => {
+                                    let target = name.clone();
+                                    let _ = main.update(cx, |app, cx| {
+                                        app.confirm_delete_branch(target, cx)
+                                    });
+                                }
+                                BranchAction::CopyName => {
+                                    let target = name.clone();
+                                    let _ = main.update(cx, |app, cx| app.copy_text(&target, cx));
+                                }
+                            }
+                        }),
+                    )
+                    .child(label),
+            );
+        }
+
+        let menu = div()
+            .id("branch-actions-menu")
+            .absolute()
+            .right(px(18.0))
+            .top(px(104.0))
+            .w(px(ACTION_MENU_W))
+            .h(px(content_h))
+            .overflow_hidden()
+            .rounded(px(6.0))
+            .bg(rgb(c_surface2()))
+            .border_1()
+            .border_color(rgb(c_border()))
+            .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| {
+                cx.stop_propagation();
+            }))
+            .child(inner);
+        dropdown_enter("branch-actions-menu-pop", menu)
+    }
+
     fn author_all_row(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let all_active = self.filter_author.is_none();
         div()
@@ -1151,6 +1328,22 @@ impl Render for BranchInspector {
                     .size_full()
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                         this.author_menu = false;
+                        cx.notify();
+                    }))
+                    .child(picker),
+            );
+        }
+
+        if self.actions_menu {
+            let picker = self.actions_picker(cx);
+            root = root.child(
+                div()
+                    .absolute()
+                    .left(px(0.0))
+                    .top(px(0.0))
+                    .size_full()
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                        this.actions_menu = false;
                         cx.notify();
                     }))
                     .child(picker),

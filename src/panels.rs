@@ -17,6 +17,7 @@ use crate::update::{self, UpdateStatus};
 
 const ROW: f32 = 30.0;
 const HEAD: f32 = 28.0;
+const STASH_ROW_H: f32 = 52.0;
 
 impl EchoApp {
     pub fn top_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -93,8 +94,14 @@ impl EchoApp {
                 .left(px(right))
                 .top(px(y))
                 .w(px(98.0))
-                .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.open_repo_dialog(cx)))
-                .child(button("btn-open-repo", "Open repo", BtnKind::Primary, false, true, Some(30.0)).w(px(98.0))),
+                .on_mouse_down(MouseButton::Left, cx.listener(move |this: &mut Self, ev: &MouseDownEvent, _, cx| {
+                    this.show_open_menu_at(
+                        f32::from(ev.position.x),
+                        f32::from(ev.position.y) + 32.0,
+                        cx,
+                    );
+                }))
+                .child(button("btn-open-repo", "Open repo  \u{25be}", BtnKind::Primary, false, true, Some(30.0)).w(px(98.0))),
         );
         right -= 8.0;
         right -= 62.0;
@@ -603,7 +610,7 @@ impl EchoApp {
     fn right_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let mut row = div().flex().flex_row().h(px(44.0)).w_full().bg(rgb(c_surface()));
         let mut x = 10.0f32;
-        for (i, item) in ["Diff", "History", "Console"].iter().enumerate() {
+        for (i, item) in ["Diff", "History", "Console", "Stash"].iter().enumerate() {
             let tw = text_width(window, item, UI_SEMI, UI_SEMI_FAMILY, FontWeight::SEMIBOLD);
             let w = tw + 28.0;
             let sel = i == self.tab;
@@ -657,7 +664,8 @@ impl EchoApp {
         let page = match self.tab {
             0 => self.diff_page(window, cx),
             1 => self.history_page(window, cx),
-            _ => self.console_page(window, cx),
+            2 => self.console_page(window, cx),
+            _ => self.stash_page(window, cx),
         };
         div()
             .flex()
@@ -1364,7 +1372,8 @@ impl EchoApp {
             1 => self.commits.len() as f32 * 32.0,
             2 => self.diff.content_h(),
             3 => self.commit_diff.content_h(),
-            _ => self.console.lines.len() as f32 * ROW_H,
+            4 => self.console.lines.len() as f32 * ROW_H,
+            _ => self.stashes.len() as f32 * STASH_ROW_H,
         }
     }
 
@@ -1374,7 +1383,8 @@ impl EchoApp {
             1 => self.history.view_h.get(),
             2 => self.diff.view_h.get(),
             3 => self.commit_diff.view_h.get(),
-            _ => self.console_scroll.view_h.get(),
+            4 => self.console_scroll.view_h.get(),
+            _ => self.stash.view_h.get(),
         }
     }
 
@@ -1384,7 +1394,8 @@ impl EchoApp {
             1 => self.history.scroll,
             2 => self.diff.scroll,
             3 => self.commit_diff.scroll,
-            _ => self.console.scroll,
+            4 => self.console.scroll,
+            _ => self.stash.scroll,
         }
     }
 
@@ -1394,7 +1405,8 @@ impl EchoApp {
             1 => self.history.scroll = v,
             2 => self.diff.scroll = v,
             3 => self.commit_diff.scroll = v,
-            _ => self.console.scroll = v,
+            4 => self.console.scroll = v,
+            _ => self.stash.scroll = v,
         }
     }
 
@@ -1500,6 +1512,262 @@ fn settings_title() -> String {
 
 fn button_width_unmeasured(label: &str) -> f32 {
     (label.chars().count() as f32 * 6.6 + 30.0).max(60.0)
+}
+
+// ------------------------------------------------------------ stash page
+
+impl EchoApp {
+    fn stash_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let enabled = self.repo.is_some() && !self.busy;
+        let has_changes = self
+            .status
+            .as_ref()
+            .map(|s| !s.items.is_empty())
+            .unwrap_or(false);
+        let has_stash = !self.stashes.is_empty();
+        let save_w = button_width(window, "Save changes", true);
+        let actions_w = button_width(window, "Actions  \u{25be}", true);
+        let title = if has_stash {
+            format!("STASHES  \u{00b7}  {}", self.stashes.len())
+        } else {
+            "STASHES".to_string()
+        };
+        let toolbar = div()
+            .relative()
+            .h(px(46.0))
+            .w_full()
+            .flex_none()
+            .bg(rgb(c_surface()))
+            .border_b_1()
+            .border_color(rgb(c_border()))
+            .child(
+                div()
+                    .absolute()
+                    .left(px(16.0))
+                    .top(px(0.0))
+                    .h(px(46.0))
+                    .flex()
+                    .items_center()
+                    .font_family(UI_SEMI_FAMILY)
+                    .text_size(UI_SEMI_SMALL)
+                    .text_color(rgb(c_faint()))
+                    .child(title),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .right(px(16.0))
+                    .top(px(11.0))
+                    .flex()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                                if this.repo.is_some() && !this.busy {
+                                    this.prompt_stash_save(cx);
+                                }
+                            }))
+                            .child(
+                                button(
+                                    "btn-stash-save",
+                                    "Save changes",
+                                    BtnKind::Primary,
+                                    true,
+                                    enabled && has_changes,
+                                    Some(24.0),
+                                )
+                                .w(px(save_w)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this: &mut Self, ev: &MouseDownEvent, _, cx| {
+                                    if this.sel_stash.is_none() && !this.stashes.is_empty() {
+                                        this.sel_stash = Some(0);
+                                    }
+                                    this.show_stash_menu_at(
+                                        f32::from(ev.position.x),
+                                        f32::from(ev.position.y) + 26.0,
+                                        cx,
+                                    );
+                                }),
+                            )
+                            .child(
+                                button(
+                                    "btn-stash-actions",
+                                    "Actions  \u{25be}",
+                                    BtnKind::Subtle,
+                                    true,
+                                    enabled && has_stash,
+                                    Some(24.0),
+                                )
+                                .w(px(actions_w)),
+                            ),
+                    ),
+            );
+
+        let list = self.stash_list(cx);
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(rgb(c_bg()))
+            .child(toolbar)
+            .child(div().flex_1().min_h_0().w_full().relative().child(list))
+    }
+
+    fn stash_list(&mut self, cx: &mut Context<Self>) -> Div {
+        let view_h = {
+            let v = self.stash.view_h.get();
+            if v <= 0.0 {
+                500.0
+            } else {
+                v
+            }
+        };
+        let content_h = self.stashes.len() as f32 * STASH_ROW_H;
+        let maxs = (content_h - view_h).max(0.0);
+        let scroll = self.stash.scroll.clamp(0.0, maxs);
+        self.stash.content_h = content_h;
+        self.stash.scroll = scroll;
+
+        let mut container = div()
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .bg(rgb(c_surface()))
+            .on_scroll_wheel(cx.listener(|this, ev: &ScrollWheelEvent, _, cx| {
+                let dy = f32::from(ev.delta.pixel_delta(px(STASH_ROW_H)).y);
+                let content = this.stashes.len() as f32 * STASH_ROW_H;
+                let maxs = (content - this.stash.view_h.get()).max(0.0);
+                this.stash.scroll = (this.stash.scroll - dy).clamp(0.0, maxs);
+                cx.notify();
+            }));
+
+        if self.stashes.is_empty() {
+            container = container.child(
+                div()
+                    .absolute()
+                    .left(px(16.0))
+                    .top(px(18.0))
+                    .right(px(16.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .text_size(UI)
+                            .text_color(rgb(c_muted()))
+                            .child("No stashes yet."),
+                    )
+                    .child(
+                        div()
+                            .text_size(UI_SMALL)
+                            .text_color(rgb(c_faint()))
+                            .child("Save your working changes to switch branches without committing."),
+                    ),
+            );
+        }
+
+        let count = self.stashes.len();
+        for i in 0..count {
+            let stash = self.stashes[i].clone();
+            let top = i as f32 * STASH_ROW_H - scroll;
+            let selected = self.sel_stash == Some(i);
+            let mut row = div()
+                .id(("stash-row", i))
+                .absolute()
+                .left(px(0.0))
+                .top(px(top))
+                .w_full()
+                .h(px(STASH_ROW_H))
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .pl(px(18.0))
+                .pr(px(18.0))
+                .cursor_pointer()
+                .when(selected, |d| d.bg(rgb(c_selection())))
+                .hover(|s| s.bg(rgb(c_surface2())))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        this.sel_stash = Some(i);
+                        cx.notify();
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this: &mut Self, ev: &MouseDownEvent, _, cx| {
+                        this.sel_stash = Some(i);
+                        this.show_stash_menu_at(
+                            f32::from(ev.position.x),
+                            f32::from(ev.position.y),
+                            cx,
+                        );
+                        cx.notify();
+                    }),
+                );
+            if selected {
+                row = row.child(
+                    div()
+                        .absolute()
+                        .left(px(0.0))
+                        .top(px(0.0))
+                        .w(px(3.0))
+                        .h_full()
+                        .bg(rgb(c_accent())),
+                );
+            }
+            row = row
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(110.0))
+                        .font_family(MONO_FAMILY)
+                        .text_size(MONO_SMALL)
+                        .text_color(rgb(c_accent()))
+                        .child(stash.selector),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .w_full()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_size(UI)
+                                .text_color(rgb(c_text()))
+                                .child(if stash.subject.is_empty() {
+                                    "WIP on working tree".to_string()
+                                } else {
+                                    stash.subject
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_size(UI_SMALL)
+                                .text_color(rgb(c_faint()))
+                                .child(stash.when),
+                        ),
+                );
+            container = container.child(row);
+        }
+
+        let cell = self.stash.view_h.clone();
+        container = container.child(measure(cell));
+        let bar_vh = self.stash.view_h.clone();
+        let bar = self.scrollbar_overlay(5, content_h, bar_vh, scroll, false, cx);
+        container.child(bar)
+    }
 }
 
 // ------------------------------------------------------------ console page
@@ -1989,7 +2257,24 @@ impl EchoApp {
                 div()
                     .absolute()
                     .left(px(0.0))
-                    .top(px(224.0))
+                    .top(px(218.0))
+                    .w(px(cw))
+                    .h(px(20.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(UI_SMALL)
+                    .text_color(rgb(c_accent()))
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(rgb(c_text())))
+                    .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.prompt_clone(cx)))
+                    .child("clone from a URL"),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(0.0))
+                    .top(px(242.0))
                     .w(px(cw))
                     .h(px(20.0))
                     .flex()
@@ -2003,7 +2288,7 @@ impl EchoApp {
                 div()
                     .absolute()
                     .left(px(28.0))
-                    .top(px(258.0))
+                    .top(px(268.0))
                     .w(px(200.0))
                     .h(px(18.0))
                     .flex()
@@ -2017,7 +2302,7 @@ impl EchoApp {
                 div()
                     .absolute()
                     .left(px(20.0))
-                    .top(px(280.0))
+                    .top(px(290.0))
                     .w(px(cw - 40.0))
                     .child(recent_list),
             );
@@ -2140,12 +2425,26 @@ impl EchoApp {
 
     pub fn run_menu_action(&mut self, action: MenuAction, cx: &mut Context<Self>) {
         match action {
+            MenuAction::OpenRepo => self.open_repo_dialog(cx),
+            MenuAction::CloneRepo => self.prompt_clone(cx),
             MenuAction::NewBranch => self.new_branch(cx),
             MenuAction::BranchInspector => self.open_branch_inspector(cx),
             MenuAction::Fetch => {
                 self.run_console_command("git fetch --progress".into(), Some("Fetch complete".into()), cx)
             }
             MenuAction::Checkout(b) => self.checkout(&b, cx),
+            MenuAction::StashApply(s) => self.run_git_action(
+                format!("stash apply {}", crate::git::quote(&s)),
+                Some("Stash applied".into()),
+                cx,
+            ),
+            MenuAction::StashPop(s) => self.run_git_action(
+                format!("stash pop {}", crate::git::quote(&s)),
+                Some("Stash popped".into()),
+                cx,
+            ),
+            MenuAction::StashDrop(s) => self.confirm_drop_stash(s, cx),
+            MenuAction::CopyText(t) => self.copy_text(&t, cx),
             MenuAction::Stage => self.stage_selected(cx),
             MenuAction::Unstage => self.unstage_selected(cx),
             MenuAction::Discard => self.discard_selected(cx),

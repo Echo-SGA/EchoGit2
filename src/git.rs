@@ -121,6 +121,13 @@ pub struct BranchInfo {
     pub is_current: bool,
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StashInfo {
+    pub selector: String,
+    pub subject: String,
+    pub when: String,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct GitClient {
     pub repo_path: String,
@@ -502,6 +509,14 @@ impl GitClient {
         list
     }
 
+    pub fn get_stashes(&self) -> Vec<StashInfo> {
+        let r = self.run("stash list --format=%gd%x00%gs%x00%cr");
+        if !r.ok() {
+            return Vec::new();
+        }
+        parse_stashes(&r.out)
+    }
+
     /// Local and remote branches with tip-commit details, for the branch inspector.
     pub fn get_branch_details(&self, current: &str) -> Vec<BranchInfo> {
         let format = "--format=%(refname:short)%00%(refname)%00%(objectname:short)%00%(authorname)%00%(authoremail)%00%(committerdate:unix)%00%(committerdate:relative)%00%(subject)%00%(symref)";
@@ -699,6 +714,29 @@ pub fn parse_branches(output: &str, current: &str) -> Vec<BranchInfo> {
             when: when.trim().to_string(),
             subject: subject.trim().to_string(),
             is_remote,
+        });
+    }
+    list
+}
+
+pub fn parse_stashes(output: &str) -> Vec<StashInfo> {
+    let mut list = Vec::new();
+    for line in output.split('\n') {
+        let line = line.trim_end_matches('\r');
+        if line.trim().is_empty() {
+            continue;
+        }
+        let mut fields = line.splitn(3, '\0');
+        let selector = fields.next().unwrap_or("").trim();
+        let subject = fields.next().unwrap_or("").trim();
+        let when = fields.next().unwrap_or("").trim();
+        if selector.is_empty() {
+            continue;
+        }
+        list.push(StashInfo {
+            selector: selector.to_string(),
+            subject: subject.to_string(),
+            when: when.to_string(),
         });
     }
     list
