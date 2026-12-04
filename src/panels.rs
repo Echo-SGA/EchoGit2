@@ -89,7 +89,7 @@ impl EchoApp {
         // pointer, so a click near the window edge cannot push the menu around.
         let open_menu_x = w - 16.0 - 220.0;
         let mut right = w - 16.0;
-        // Open repo
+        // Repository menu
         right -= 98.0;
         bar = bar.child(
             div()
@@ -100,7 +100,7 @@ impl EchoApp {
                 .on_mouse_down(MouseButton::Left, cx.listener(move |this: &mut Self, _, _, cx| {
                     this.show_open_menu_at(open_menu_x, 60.0, cx);
                 }))
-                .child(button("btn-open-repo", "Open repo  \u{25be}", BtnKind::Primary, false, true, Some(30.0)).w(px(98.0))),
+                .child(button("btn-open-repo", "Repo  \u{25be}", BtnKind::Primary, false, true, Some(30.0)).w(px(98.0))),
         );
         right -= 8.0;
         right -= 62.0;

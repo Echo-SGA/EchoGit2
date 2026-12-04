@@ -7,7 +7,7 @@ All notable changes to EchoGit2 are documented here. Versions follow
 
 ### Added
 
-- Clone a repository from the start screen or the new **Open repo** dropdown:
+- Clone a repository from the start screen or the new **Repo** dropdown:
   paste an HTTPS or SSH URL, pick a destination folder, and watch `git clone`
   progress in the Console. The cloned repository opens automatically.
 - Branch management from the branch inspector's **Actions** dropdown: switch,

@@ -40,7 +40,7 @@ in the repository's git history.
 - Right-click actions: open file, reveal in Explorer, copy path.
 
 ### Commits and branches
-- Clone a repository from the start screen or the **Open repo** dropdown, with
+- Clone a repository from the start screen or the **Repo** dropdown, with
   live `git clone` progress in the Console.
 - Commit message box with **Ctrl+Enter** to commit.
 - Amend the last commit.

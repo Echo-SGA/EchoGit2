@@ -49,7 +49,7 @@ fn control_tip(id: &ElementId, label: &SharedString) -> SharedString {
         _ => return label.clone(),
     };
     let text = match name {
-        "btn-open-repo" => "Open a repository",
+        "btn-open-repo" => "Open or clone a repository",
         "btn-help" => "Open the guide (F1)",
         "btn-settings" => "Theme and custom palette (Ctrl+,)",
         "btn-push" => "Push to the remote",
