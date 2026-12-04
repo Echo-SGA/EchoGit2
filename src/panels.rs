@@ -2339,10 +2339,27 @@ impl EchoApp {
 
 impl EchoApp {
     pub fn menu_view(&mut self, menu: Menu, cx: &mut Context<Self>) -> Div {
+        // Keep the popup inside the window. Menus are opened at the pointer
+        // position, which near the right or bottom edge would otherwise clip
+        // the menu off-screen.
+        let viewport_w = f32::from(self.window_size.width);
+        let viewport_h = f32::from(self.window_size.height);
+        let margin = 8.0;
+        let menu_h = 10.0
+            + menu
+                .items
+                .iter()
+                .map(|item| if item.separator { 9.0 } else { 22.0 })
+                .sum::<f32>();
+        let max_x = (viewport_w - menu.width - margin).max(margin);
+        let max_y = (viewport_h - menu_h - margin).max(margin);
+        let x = menu.x.clamp(margin, max_x);
+        let y = menu.y.clamp(margin, max_y);
+
         let mut box_el = div()
             .absolute()
-            .left(px(menu.x))
-            .top(px(menu.y))
+            .left(px(x))
+            .top(px(y))
             .w(px(menu.width))
             .rounded(px(6.0))
             .bg(rgb(c_surface2()))
