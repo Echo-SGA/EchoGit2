@@ -280,6 +280,7 @@ pub struct BranchInspector {
     author_menu: bool,
     author_scroll: f32,
     actions_menu: bool,
+    actions_at: Option<(f32, f32)>,
     sort: BranchSort,
     desc: bool,
     selected: usize,
@@ -324,6 +325,7 @@ impl BranchInspector {
             author_menu: false,
             author_scroll: 0.0,
             actions_menu: false,
+            actions_at: None,
             sort: BranchSort::Updated,
             desc: true,
             selected: 0,
@@ -483,6 +485,7 @@ impl BranchInspector {
             if key == "escape" {
                 self.author_menu = false;
                 self.actions_menu = false;
+                self.actions_at = None;
                 cx.notify();
             }
             return;
@@ -704,6 +707,7 @@ impl BranchInspector {
                 return;
             }
             this.actions_menu = !this.actions_menu;
+            this.actions_at = None;
             this.author_menu = false;
             cx.notify();
         }))
@@ -810,6 +814,19 @@ impl BranchInspector {
                     } else {
                         cx.notify();
                     }
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    this.selected = pos;
+                    this.author_menu = false;
+                    this.actions_menu = true;
+                    this.actions_at = Some((
+                        f32::from(ev.position.x),
+                        f32::from(ev.position.y),
+                    ));
+                    cx.notify();
                 }),
             )
             .child(
@@ -965,7 +982,7 @@ impl BranchInspector {
         dropdown_enter("branch-author-menu-pop", menu)
     }
 
-    fn actions_picker(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn actions_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let branch = self
             .rows
             .get(self.selected)
@@ -1049,6 +1066,7 @@ impl BranchInspector {
                         MouseButton::Left,
                         cx.listener(move |this, _, window, cx| {
                             this.actions_menu = false;
+                            this.actions_at = None;
                             window.remove_window();
                             let Some(main) = &this.main else { return };
                             match action {
@@ -1088,8 +1106,6 @@ impl BranchInspector {
         let menu = div()
             .id("branch-actions-menu")
             .absolute()
-            .right(px(18.0))
-            .top(px(104.0))
             .w(px(ACTION_MENU_W))
             .h(px(content_h))
             .overflow_hidden()
@@ -1101,6 +1117,19 @@ impl BranchInspector {
                 cx.stop_propagation();
             }))
             .child(inner);
+        // The toolbar button anchors the menu under itself; right-clicking a
+        // branch opens the same menu at the pointer.
+        let menu = if let Some((x, y)) = self.actions_at {
+            let size = window.viewport_size();
+            let vw = f32::from(size.width);
+            let vh = f32::from(size.height);
+            let max_x = (vw - ACTION_MENU_W - 8.0).max(8.0);
+            let max_y = (vh - content_h - 8.0).max(8.0);
+            menu.left(px(x.clamp(8.0, max_x)))
+                .top(px(y.clamp(8.0, max_y)))
+        } else {
+            menu.right(px(18.0)).top(px(104.0))
+        };
         dropdown_enter("branch-actions-menu-pop", menu)
     }
 
@@ -1289,7 +1318,7 @@ fn accent_bar(color: u32) -> Div {
 }
 
 impl Render for BranchInspector {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rows_len = self.rows.len();
         if self.selected >= rows_len {
             self.selected = rows_len.saturating_sub(1);
@@ -1335,7 +1364,7 @@ impl Render for BranchInspector {
         }
 
         if self.actions_menu {
-            let picker = self.actions_picker(cx);
+            let picker = self.actions_picker(window, cx);
             root = root.child(
                 div()
                     .absolute()
@@ -1344,6 +1373,7 @@ impl Render for BranchInspector {
                     .size_full()
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                         this.actions_menu = false;
+                        this.actions_at = None;
                         cx.notify();
                     }))
                     .child(picker),
