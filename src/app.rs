@@ -844,19 +844,21 @@ impl EchoApp {
             }
         }
         let mut rows = Vec::with_capacity(staged_rows.len() + unstaged_rows.len() + 2);
+        // Show the working-tree changes first. When a file is staged it moves
+        // down into the Staged group instead of jumping over the unstaged rows.
+        if !unstaged_rows.is_empty() {
+            rows.push(ChangeRow::Header(format!(
+                "Unstaged  \u{00b7}  {}",
+                unstaged_rows.len()
+            )));
+            rows.extend(unstaged_rows);
+        }
         if !staged_rows.is_empty() {
             rows.push(ChangeRow::Header(format!(
                 "Staged  \u{00b7}  {}",
                 staged_rows.len()
             )));
             rows.extend(staged_rows);
-        }
-        if !unstaged_rows.is_empty() {
-            rows.push(ChangeRow::Header(format!(
-                "Changes  \u{00b7}  {}",
-                unstaged_rows.len()
-            )));
-            rows.extend(unstaged_rows);
         }
         // Cache row offsets once per status update instead of walking the
         // whole change list on every scroll/repaint frame.
