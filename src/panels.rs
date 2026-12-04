@@ -85,6 +85,9 @@ impl EchoApp {
         );
 
         let y = (56.0 - 30.0) / 2.0;
+        // Dropdown anchors are fixed to their buttons instead of following the
+        // pointer, so a click near the window edge cannot push the menu around.
+        let open_menu_x = w - 16.0 - 220.0;
         let mut right = w - 16.0;
         // Open repo
         right -= 98.0;
@@ -94,12 +97,8 @@ impl EchoApp {
                 .left(px(right))
                 .top(px(y))
                 .w(px(98.0))
-                .on_mouse_down(MouseButton::Left, cx.listener(move |this: &mut Self, ev: &MouseDownEvent, _, cx| {
-                    this.show_open_menu_at(
-                        f32::from(ev.position.x),
-                        f32::from(ev.position.y) + 32.0,
-                        cx,
-                    );
+                .on_mouse_down(MouseButton::Left, cx.listener(move |this: &mut Self, _, _, cx| {
+                    this.show_open_menu_at(open_menu_x, 60.0, cx);
                 }))
                 .child(button("btn-open-repo", "Open repo  \u{25be}", BtnKind::Primary, false, true, Some(30.0)).w(px(98.0))),
         );
@@ -176,14 +175,15 @@ impl EchoApp {
         right -= 10.0;
         let bw = f32::max(120.0, f32::min(210.0, right - 430.0));
         let bx = right - bw;
+        let branch_menu_x = bx + bw - 260.0;
         bar = bar.child(
             div()
                 .absolute()
                 .left(px(bx))
                 .top(px(y))
                 .w(px(bw))
-                .on_mouse_down(MouseButton::Left, cx.listener(move |this: &mut Self, ev: &MouseDownEvent, _, cx| {
-                    this.show_branch_menu_at(f32::from(ev.position.x), f32::from(ev.position.y) + 32.0, cx);
+                .on_mouse_down(MouseButton::Left, cx.listener(move |this: &mut Self, _, _, cx| {
+                    this.show_branch_menu_at(branch_menu_x, 60.0, cx);
                 }))
                 .child(
                     button("btn-branch", format!("{branch}  \u{25be}"), BtnKind::Ghost, false, has_repo && !busy, Some(30.0))
@@ -1527,6 +1527,9 @@ impl EchoApp {
         let has_stash = !self.stashes.is_empty();
         let save_w = button_width(window, "Save changes", true);
         let actions_w = button_width(window, "Actions  \u{25be}", true);
+        // Anchor the menu to the Actions button instead of the pointer.
+        let stash_menu_x = f32::from(self.window_size.width) - 16.0 - 220.0;
+        let stash_menu_y = 142.0;
         let title = if has_stash {
             format!("STASHES  \u{00b7}  {}", self.stashes.len())
         } else {
@@ -1583,15 +1586,11 @@ impl EchoApp {
                         div()
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(move |this: &mut Self, ev: &MouseDownEvent, _, cx| {
+                                cx.listener(move |this: &mut Self, _, _, cx| {
                                     if this.sel_stash.is_none() && !this.stashes.is_empty() {
                                         this.sel_stash = Some(0);
                                     }
-                                    this.show_stash_menu_at(
-                                        f32::from(ev.position.x),
-                                        f32::from(ev.position.y) + 26.0,
-                                        cx,
-                                    );
+                                    this.show_stash_menu_at(stash_menu_x, stash_menu_y, cx);
                                 }),
                             )
                             .child(

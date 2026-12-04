@@ -363,6 +363,11 @@ fn detect_rebase(git: &GitClient, repo: &str) -> bool {
     false
 }
 
+fn viewport_size(window: &mut Window) -> (f32, f32) {
+    let size = window.viewport_size();
+    (f32::from(size.width), f32::from(size.height))
+}
+
 impl Render for ResolverView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title = format!("Resolve conflict - {}", self.doc.path_rel);
@@ -545,7 +550,7 @@ impl Render for ResolverView {
                     .left(px(bulk_x))
                     .top(px(y))
                     .w(px(bulk_w))
-                    .on_mouse_up(MouseButton::Left, cx.listener(|this: &mut Self, ev: &MouseUpEvent, _, cx| {
+                    .on_mouse_up(MouseButton::Left, cx.listener(move |this: &mut Self, _, window, cx| {
                         this.menu = Some(vec![
                             ("Accept current in ALL conflicts".into(), RAction::AcceptAll(Choice::Current)),
                             ("Accept incoming in ALL conflicts".into(), RAction::AcceptAll(Choice::Incoming)),
@@ -554,7 +559,13 @@ impl Render for ResolverView {
                             ("Open the file in an external editor".into(), RAction::OpenExternal),
                             ("Reveal the file in Explorer".into(), RAction::Reveal),
                         ]);
-                        this.menu_at = (f32::from(ev.position.x), f32::from(ev.position.y) + 32.0);
+                        let (vw, vh) = viewport_size(window);
+                        let menu_w = 300.0;
+                        let menu_h = 10.0 + 6.0 * 22.0;
+                        let x = (bulk_x + bulk_w - menu_w)
+                            .clamp(8.0, (vw - menu_w - 8.0).max(8.0));
+                        let y = 108.0f32.clamp(8.0, (vh - menu_h - 8.0).max(8.0));
+                        this.menu_at = (x, y);
                         cx.notify();
                     }))
                     .child(button("btn-more", "More \u{25be}", BtnKind::Subtle, false, true, Some(30.0)).w(px(bulk_w))),
@@ -565,13 +576,20 @@ impl Render for ResolverView {
                     .left(px(jump_x))
                     .top(px(y))
                     .w(px(jump_w))
-                    .on_mouse_up(MouseButton::Left, cx.listener(|this: &mut Self, ev: &MouseUpEvent, _, cx| {
+                    .on_mouse_up(MouseButton::Left, cx.listener(move |this: &mut Self, _, window, cx| {
                         let mut items = Vec::new();
                         for (i, r) in this.doc.regions.iter().enumerate() {
                             items.push((format!("Conflict {} - line {}", i + 1, r.start_line + 1), RAction::Jump(i)));
                         }
+                        let count = items.len().max(1);
                         this.menu = Some(items);
-                        this.menu_at = (f32::from(ev.position.x), f32::from(ev.position.y) + 32.0 - 180.0);
+                        let (vw, vh) = viewport_size(window);
+                        let menu_w = 300.0;
+                        let menu_h = 10.0 + count as f32 * 22.0;
+                        let x = (jump_x + jump_w - menu_w)
+                            .clamp(8.0, (vw - menu_w - 8.0).max(8.0));
+                        let y = 108.0f32.clamp(8.0, (vh - menu_h - 8.0).max(8.0));
+                        this.menu_at = (x, y);
                         cx.notify();
                     }))
                     .child(button("btn-conflicts", "Conflicts \u{25be}", BtnKind::Subtle, false, true, Some(30.0)).w(px(jump_w))),
