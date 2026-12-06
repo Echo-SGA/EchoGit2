@@ -1326,8 +1326,8 @@ impl EchoApp {
         self.set_working(true, Some("Cloning repository\u{2026}".into()), cx);
         let cmd = format!(
             "git clone --progress -- {} {}",
-            git::quote(&url),
-            git::quote(&target)
+            git::quote_cmd(&url),
+            git::quote_cmd(&target)
         );
         self.start_console(cmd, Some(format!("Cloned into {target}")), cx);
         if self.console.running {

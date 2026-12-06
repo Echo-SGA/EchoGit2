@@ -137,6 +137,39 @@ pub fn quote(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
+/// Quote an argument for a command line executed by `cmd.exe`.
+///
+/// Unlike [`quote`], backslashes are literal on a Windows command line, so
+/// they must not be doubled. Only quotes and trailing backslashes need the
+/// escaping understood by the Windows argument parser.
+pub fn quote_cmd(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    let mut slashes = 0usize;
+    for ch in s.chars() {
+        if ch == '\\' {
+            slashes += 1;
+            out.push('\\');
+        } else if ch == '"' {
+            // 2 * slashes + 1 backslashes before a literal quote.
+            for _ in 0..=slashes {
+                out.push('\\');
+            }
+            out.push('"');
+            slashes = 0;
+        } else {
+            slashes = 0;
+            out.push(ch);
+        }
+    }
+    // Trailing backslashes would otherwise escape the closing quote.
+    for _ in 0..slashes {
+        out.push('\\');
+    }
+    out.push('"');
+    out
+}
+
 /// Split a command line the way the C# app did: spaces separate, double quotes
 /// group, and backslash escapes inside quotes.
 pub fn split_args(s: &str) -> Vec<String> {

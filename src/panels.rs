@@ -135,7 +135,7 @@ impl EchoApp {
                 .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
                     let cmd = if let Some(st) = &this.status {
                         if !st.detached && st.upstream.is_empty() && !st.branch.is_empty() {
-                            format!("git push -u origin {} --progress", crate::git::quote(&st.branch))
+                            format!("git push -u origin {} --progress", crate::git::quote_cmd(&st.branch))
                         } else {
                             "git push --progress".to_string()
                         }

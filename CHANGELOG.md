@@ -10,8 +10,11 @@ All notable changes to EchoGit2 are documented here. Versions follow
 - Commands run in the Console now keep quoted arguments intact. Previously the
   Windows shell wrapper passed the quote characters to Git, so a command such as
   `git push -u origin "yadaun"` failed with `src refspec "yadaun" does not match
-  any` even when the branch existed. This also affects commit messages and paths
-  with spaces.
+  any` even when the branch existed. This also affected commit messages, paths
+  with spaces, and clone destinations.
+- Arguments passed to the Console are now quoted for `cmd.exe` without doubling
+  Windows backslashes, so cloning into normal Windows paths and pushing branches
+  use the correct path and refspec text.
 
 ## [1.6.0] - 2026-12-04
 

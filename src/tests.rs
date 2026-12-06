@@ -539,6 +539,9 @@ fn help_guide_covers_every_visual_and_style() {
 #[test]
 fn git_quote_and_split_args() {
     assert_eq!(git::quote("a\"b\\c"), "\"a\\\"b\\\\c\"");
+    assert_eq!(git::quote_cmd(r"C:\mods\my repo"), "\"C:\\mods\\my repo\"");
+    assert_eq!(git::quote_cmd("C:\\mods\\trailing\\"), "\"C:\\mods\\trailing\\\\\"");
+    assert_eq!(git::quote_cmd("a\"b"), "\"a\\\"b\"");
     assert_eq!(
         git::split_args(r#"commit -m "hello world" --amend"#),
         vec!["commit", "-m", "hello world", "--amend"]
