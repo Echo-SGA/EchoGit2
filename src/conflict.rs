@@ -46,7 +46,6 @@ pub struct ConflictDoc {
     pub regions: Vec<Region>,
     original_text: String,
     encoding: EncodingKind,
-    had_bom: bool,
     line_end: String,
     trailing_newline: bool,
 
@@ -71,7 +70,6 @@ impl Default for ConflictDoc {
             regions: Vec::new(),
             original_text: String::new(),
             encoding: EncodingKind::Utf8,
-            had_bom: false,
             line_end: "\r\n".into(),
             trailing_newline: false,
             path_rel: String::new(),
@@ -102,27 +100,35 @@ pub fn looks_binary(text: &str) -> bool {
     false
 }
 
-fn decode_auto(raw: &[u8]) -> String {
+/// Decode a file and report the encoding it was stored in, so saving the
+/// resolved conflict can write the same bytes back instead of silently
+/// converting the file to plain UTF-8.
+fn decode_auto(raw: &[u8]) -> (String, EncodingKind) {
     if raw.len() >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF {
-        return String::from_utf8_lossy(&raw[3..]).into_owned();
+        return (
+            String::from_utf8_lossy(&raw[3..]).into_owned(),
+            EncodingKind::Utf8Bom,
+        );
     }
     if raw.len() >= 2 && raw[0] == 0xFF && raw[1] == 0xFE {
         let units: Vec<u16> = raw[2..]
             .chunks_exact(2)
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
-        return String::from_utf16_lossy(&units);
+        return (String::from_utf16_lossy(&units), EncodingKind::Utf16);
     }
     if raw.len() >= 2 && raw[0] == 0xFE && raw[1] == 0xFF {
         let units: Vec<u16> = raw[2..]
             .chunks_exact(2)
             .map(|c| u16::from_be_bytes([c[0], c[1]]))
             .collect();
-        return String::from_utf16_lossy(&units);
+        // Saving always writes little-endian UTF-16, which is what Windows
+        // tools expect; the decoded text itself is unaffected.
+        return (String::from_utf16_lossy(&units), EncodingKind::Utf16);
     }
     match std::str::from_utf8(raw) {
-        Ok(s) => s.to_string(),
-        Err(_) => decode_cp1251(raw),
+        Ok(s) => (s.to_string(), EncodingKind::Utf8),
+        Err(_) => (decode_cp1251(raw), EncodingKind::Ansi),
     }
 }
 
@@ -171,8 +177,21 @@ pub fn encode_cp1251(text: &str) -> Vec<u8> {
     out
 }
 
-fn is_marker(line: &str, prefix: &str) -> bool {
-    line.len() >= 7 && line.starts_with(prefix)
+/// Split a conflict marker line into its marker character and the trimmed
+/// label that follows it. Accepts any run of at least seven identical marker
+/// characters so non-default `conflict-marker-size` settings still work.
+fn marker_parts(line: &str) -> Option<(char, &str)> {
+    let marker = line.chars().next()?;
+    if !matches!(marker, '<' | '>' | '=' | '|') {
+        return None;
+    }
+    // All marker characters are ASCII, so their char count is also the byte
+    // offset where the label starts.
+    let count = line.chars().take_while(|&c| c == marker).count();
+    if count < 7 {
+        return None;
+    }
+    Some((marker, line[count..].trim()))
 }
 
 impl ConflictDoc {
@@ -181,13 +200,22 @@ impl ConflictDoc {
     }
 
     pub fn load_from_text(&mut self, text: &str) {
-        self.original_text = text.to_string();
+        let had_bom = text.starts_with('\u{feff}');
+        self.load_decoded(
+            text,
+            if had_bom { EncodingKind::Utf8Bom } else { EncodingKind::Utf8 },
+        );
+    }
+
+    fn load_decoded(&mut self, text: &str, encoding: EncodingKind) {
+        // `original_text` never contains the BOM: it is part of the encoding
+        // metadata, not of the logical content, and `final_text` never adds it.
         let mut s = text;
-        self.had_bom = s.starts_with('\u{feff}');
-        if self.had_bom {
+        if s.starts_with('\u{feff}') {
             s = &s[3..];
         }
-        self.encoding = EncodingKind::Utf8;
+        self.original_text = s.to_string();
+        self.encoding = encoding;
         self.line_end = if s.is_empty() {
             "\r\n".to_string()
         } else if s.contains("\r\n") {
@@ -207,8 +235,8 @@ impl ConflictDoc {
         if self.file_exists {
             match std::fs::read(&self.path_full) {
                 Ok(raw) => {
-                    let text = decode_auto(&raw);
-                    self.load_from_text(&text);
+                    let (text, encoding) = decode_auto(&raw);
+                    self.load_decoded(&text, encoding);
                 }
                 Err(_) => self.load_from_text(""),
             }
@@ -292,7 +320,7 @@ impl ConflictDoc {
         }
         synth.push(format!(">>>>>>> {}", self.incoming_name));
         self.lines = synth;
-        self.original_text = self.lines.join(&self.line_end);
+        self.original_text = self.editor_text().replace('\n', &self.line_end);
         self.parse();
     }
 
@@ -304,58 +332,58 @@ impl ConflictDoc {
         let mut base: Option<usize> = None;
         let mut cur_label = String::new();
         for (i, ln) in self.lines.clone().iter().enumerate() {
-            if is_marker(ln, "<<<<<<<") {
-                if depth == 0 {
-                    start = Some(i);
-                    sep = None;
-                    base = None;
-                    cur_label = if ln.len() > 7 { ln[8..].trim().to_string() } else { String::new() };
-                }
-                depth += 1;
-            } else if depth > 0 && is_marker(ln, "|||||||") {
-                if base.is_none() {
-                    base = Some(i);
-                }
-            } else if depth == 1 && is_marker(ln, "=======") {
-                if sep.is_none() {
-                    sep = Some(i);
-                }
-            } else if is_marker(ln, ">>>>>>>") {
-                if depth > 0 {
-                    depth -= 1;
-                }
-                if depth == 0 {
-                    if let Some(s) = start {
-                        let mut r = Region {
-                            start_line: s,
-                            sep_line: sep.unwrap_or(i),
-                            end_line: i,
-                            base_line: base,
-                            current_label: std::mem::take(&mut cur_label),
-                            incoming_label: if ln.len() > 7 {
-                                ln[8..].trim().to_string()
-                            } else {
-                                String::new()
-                            },
-                            malformed: sep.is_none(),
-                        };
-                        if r.sep_line > r.end_line {
-                            r.sep_line = r.end_line;
-                        }
-                        self.regions.push(r);
+            match marker_parts(ln) {
+                Some(('<', label)) => {
+                    if depth == 0 {
+                        start = Some(i);
+                        sep = None;
+                        base = None;
+                        cur_label = label.to_string();
                     }
-                    start = None;
-                    sep = None;
-                    base = None;
+                    depth += 1;
                 }
+                Some(('|', _)) if depth > 0 => {
+                    if base.is_none() {
+                        base = Some(i);
+                    }
+                }
+                Some(('=', _)) if depth == 1 => {
+                    if sep.is_none() {
+                        sep = Some(i);
+                    }
+                }
+                Some(('>', label)) => {
+                    if depth > 0 {
+                        depth -= 1;
+                    }
+                    if depth == 0 {
+                        if let Some(s) = start {
+                            let mut r = Region {
+                                start_line: s,
+                                sep_line: sep.unwrap_or(i),
+                                end_line: i,
+                                base_line: base,
+                                current_label: std::mem::take(&mut cur_label),
+                                incoming_label: label.to_string(),
+                                malformed: sep.is_none(),
+                            };
+                            if r.sep_line > r.end_line {
+                                r.sep_line = r.end_line;
+                            }
+                            self.regions.push(r);
+                        }
+                        start = None;
+                        sep = None;
+                        base = None;
+                    }
+                }
+                _ => {}
             }
         }
     }
 
     pub fn has_conflict_markers(&self) -> bool {
-        self.lines.iter().any(|ln| {
-            is_marker(ln, "<<<<<<<") || is_marker(ln, "=======") || is_marker(ln, ">>>>>>>") || is_marker(ln, "|||||||")
-        })
+        self.lines.iter().any(|ln| marker_parts(ln).is_some())
     }
 
     pub fn resolve_conflict(&mut self, region_index: usize, choice: Choice) -> bool {
@@ -418,9 +446,31 @@ impl ConflictDoc {
         self.parse();
     }
 
-    pub fn replace_lines(&mut self, new_lines: Vec<String>) {
-        self.lines = new_lines;
+    /// Replace the document from text typed in the editor, preserving the
+    /// exact number of trailing newlines instead of duplicating the last one.
+    pub fn set_text(&mut self, text: &str) {
+        let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+        self.trailing_newline = normalized.ends_with('\n');
+        let body = normalized.strip_suffix('\n').unwrap_or(&normalized);
+        self.lines = if body.is_empty() {
+            if normalized.is_empty() {
+                Vec::new()
+            } else {
+                vec![String::new()]
+            }
+        } else {
+            body.split('\n').map(|l| l.to_string()).collect()
+        };
         self.parse();
+    }
+
+    /// Text shown in the resolver editor, using `\n` line endings.
+    pub fn editor_text(&self) -> String {
+        let mut t = self.lines.join("\n");
+        if self.trailing_newline && !self.lines.is_empty() {
+            t.push('\n');
+        }
+        t
     }
 
     pub fn final_text(&self) -> String {

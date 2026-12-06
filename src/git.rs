@@ -5,6 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
+use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -220,6 +221,8 @@ pub fn split_args(s: &str) -> Vec<String> {
 }
 
 fn base_command(program: &str) -> Command {
+    // Honour Git for Windows even when it is installed but missing from PATH.
+    let program = if program == "git" { find_git() } else { program.to_string() };
     let mut cmd = Command::new(program);
     #[cfg(windows)]
     {
@@ -232,6 +235,11 @@ fn base_command(program: &str) -> Command {
 }
 
 pub fn find_git() -> String {
+    static CACHE: OnceLock<String> = OnceLock::new();
+    CACHE.get_or_init(find_git_uncached).clone()
+}
+
+fn find_git_uncached() -> String {
     let mut candidates = Vec::new();
     if let Ok(pf) = std::env::var("ProgramFiles") {
         candidates.push(Path::new(&pf).join("Git").join("cmd").join("git.exe"));
@@ -310,8 +318,13 @@ pub fn run_command(mut cmd: Command, timeout_ms: u64, stdin: Option<&str>) -> Gi
 
     if let Some(text) = stdin {
         if let Some(mut pipe) = child.stdin.take() {
-            let _ = pipe.write_all(text.as_bytes());
-            let _ = pipe.flush();
+            // Write from a thread of its own: a large message must not block
+            // the caller before the stdout/stderr readers are running.
+            let text = text.to_string();
+            thread::spawn(move || {
+                let _ = pipe.write_all(text.as_bytes());
+                let _ = pipe.flush();
+            });
         }
     } else {
         drop(child.stdin.take());
@@ -605,7 +618,7 @@ impl GitClient {
                     }
                     sb
                 }
-                Err(e) => e.to_string(),
+                Err(_) => "(binary or large file)".to_string(),
             },
         }
     }

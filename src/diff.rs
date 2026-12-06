@@ -28,7 +28,9 @@ impl DiffKind {
 pub const MAX_LINES: usize = 6000;
 
 pub fn classify(line: &str) -> DiffKind {
-    if line.starts_with("@@") {
+    // A context line inside a hunk can itself start with `@@`; only the
+    // `@@ -old +new @@` header shape should be highlighted as a hunk.
+    if line.starts_with("@@ ") || line.starts_with("@@-") || line.starts_with("@@@") {
         return DiffKind::Hunk;
     }
     if line.starts_with("diff --git") {
@@ -82,8 +84,34 @@ pub fn parse_diff(diff: &str) -> Vec<DiffLine> {
         n = MAX_LINES;
     }
     let mut lines = Vec::with_capacity(n);
+    // Inside a hunk, `+`/`-` always mean added/removed content, even when the
+    // text starts with `++`/`--` (which would otherwise look like a file
+    // header). Hunk state makes the classification unambiguous.
+    let mut in_hunk = false;
     for line in raw.iter().take(n) {
-        lines.push(DiffLine { text: (*line).to_string(), kind: classify(line) });
+        let kind = if in_hunk {
+            if line.starts_with("@@ ") || line.starts_with("@@-") || line.starts_with("@@@") {
+                DiffKind::Hunk
+            } else if line.starts_with("diff --git") || line.starts_with("commit ") {
+                in_hunk = false;
+                classify(line)
+            } else if line.starts_with('+') {
+                DiffKind::Added
+            } else if line.starts_with('-') {
+                DiffKind::Removed
+            } else if line.starts_with('\\') {
+                DiffKind::Meta
+            } else {
+                DiffKind::Text
+            }
+        } else {
+            let kind = classify(line);
+            if kind == DiffKind::Hunk {
+                in_hunk = true;
+            }
+            kind
+        };
+        lines.push(DiffLine { text: (*line).to_string(), kind });
     }
     if truncated {
         if let Some(last) = lines.last_mut() {

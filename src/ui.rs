@@ -194,6 +194,13 @@ pub fn button(
         })
         .child(label)
         .id(id)
+        .when(!enabled, |d| {
+            // A disabled control must not let the click reach the wrapper's
+            // handler: `enabled` used to only change the colours.
+            d.cursor_default()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        })
         .tooltip(move |window, cx| tooltip(tip.clone())(window, cx))
         .tooltip_show_delay(TOOLTIP_DELAY)
 }
@@ -284,11 +291,18 @@ pub fn checkbox(
         .gap(px(7.0))
         .text_size(UI)
         .text_color(rgb(if enabled { c_muted() } else { c_faint() }))
-        .cursor_pointer()
-        .hover(|s| s.text_color(rgb(c_text())))
+        .when(enabled, |d| {
+            d.cursor_pointer()
+                .hover(|s| s.text_color(rgb(c_text())))
+        })
         .child(box_el)
         .child(label)
         .id(id)
+        .when(!enabled, |d| {
+            d.cursor_default()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        })
         .tooltip(move |window, cx| tooltip(tip.clone())(window, cx))
         .tooltip_show_delay(TOOLTIP_DELAY)
 }
@@ -568,20 +582,13 @@ impl TextEdit {
     }
 }
 
-fn char_index(text: &str, start: usize, end: usize, n: usize) -> usize {
+pub(crate) fn char_index(text: &str, start: usize, end: usize, n: usize) -> usize {
     let slice = &text[start..end];
-    let mut idx = start;
-    for (i, (off, _)) in slice.char_indices().enumerate() {
-        if i == n {
-            return start + off;
-        }
-        idx = start + off + 1;
-    }
-    if n == 0 {
-        start
-    } else {
-        idx.min(end)
-    }
+    slice
+        .char_indices()
+        .nth(n)
+        .map(|(off, _)| start + off)
+        .unwrap_or(end)
 }
 
 /// Draws an editable line of text with the caret and selection.

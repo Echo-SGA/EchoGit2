@@ -277,9 +277,14 @@ pub fn cleanup_old_executable() {
 }
 
 pub fn open_releases_page() {
-    let _ = Command::new("cmd")
-        .args(["/c", "start", "", RELEASES_URL])
-        .spawn();
+    let mut command = Command::new("cmd");
+    command.args(["/c", "start", "", RELEASES_URL]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let _ = command.spawn();
 }
 
 #[cfg(test)]

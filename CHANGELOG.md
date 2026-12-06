@@ -34,6 +34,35 @@ All notable changes to EchoGit2 are documented here. Versions follow
   capped in length.
 - The `CHANGES · N` counter now matches the number of rows in the list.
 - `cd` variants such as `cd..` and `cd\` now update the Console working folder.
+- Conflict files with non-ASCII labels or custom marker sizes no longer crash the
+  parser, and labels are read without slicing a UTF-8 character in half.
+- Moving the caret between lines of different widths no longer puts it inside a
+  multi-byte character (which crashed the next edit in the commit message).
+- Resolving a conflict keeps the file's original encoding: UTF-8 with BOM,
+  UTF-16 and ANSI/CP1251 are written back in their original form instead of
+  being converted to plain UTF-8.
+- Text edited in the conflict resolver no longer gains an extra trailing newline
+  when saved, and removing the final newline now sticks.
+- Console output is decoded with a streaming UTF-8/ANSI/CRLF state, so characters
+  and colour sequences split across 2048-byte reads are no longer corrupted.
+- The Console follows new output while a command runs until the user scrolls up.
+- Closing the conflict resolver with the window close button asks before
+  discarding edits and refreshes the main window afterwards.
+- Switching repositories clears the old commit list, history scroll position and
+  selection, so a stale diff from the previous repository is not shown.
+- A partially staged file keeps the selection on its Staged or Unstaged row
+  instead of jumping to the other copy after a refresh.
+- Disabled buttons and checkboxes no longer receive clicks through their
+  wrappers.
+- Added and removed lines whose text starts with `++`/`--`, and context lines
+  starting with `@@`, are now coloured correctly in diffs.
+- Untracked binary files show `(binary or large file)` instead of an OS error.
+- Left/Right/Home no longer reset the selection in the branch inspector.
+- The recent-repository list is clamped to its visible height and cannot render
+  blank after entries are removed.
+- Git installed outside `PATH` is now found in its usual Program Files locations.
+- Output written to a Git command's stdin no longer risks a deadlock with large
+  input; the update page no longer flashes a console window.
 
 ## [1.6.1] - 2026-12-06
 

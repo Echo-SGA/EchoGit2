@@ -71,7 +71,7 @@ impl ResolverView {
         let mut doc = ConflictDoc::default();
         doc.load(&git, &repo, &path);
         let in_rebase = detect_rebase(&git, &repo);
-        let initial = doc.lines.join("\n");
+        let initial = doc.editor_text();
         let mut view = Self {
             git,
             repo,
@@ -109,6 +109,11 @@ impl ResolverView {
         }).unwrap_or(0);
         view.update_status();
         window.focus(&view.focus_handle, cx);
+        let weak = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            weak.update(cx, |this, cx| this.close_requested(window, cx))
+                .unwrap_or(true)
+        });
         view
     }
 
@@ -168,15 +173,14 @@ impl ResolverView {
             return;
         }
         let text = self.editor.text.replace("\r\n", "\n").replace('\r', "\n");
-        let lines: Vec<String> = text.split('\n').map(|s| s.to_string()).collect();
-        self.doc.replace_lines(lines);
+        self.doc.set_text(&text);
         self.user_edited = false;
         self.dirty = true;
         self.update_status();
     }
 
     fn rebuild_editor(&mut self) {
-        self.editor = TextEdit::with(self.doc.lines.join("\n"));
+        self.editor = TextEdit::with(self.doc.editor_text());
         self.scroll = self.scroll.clamp(0.0, (self.doc.lines.len() as f32 * ROW_H - 100.0).max(0.0));
     }
 
@@ -283,16 +287,49 @@ impl ResolverView {
         self.finish(window, cx);
     }
 
-    fn finish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Notify the main window and release the resolver, without touching the
+    /// window itself. `resolved` controls the toast: closing or discarding the
+    /// window must not claim that the conflict was resolved.
+    fn leave(&mut self, resolved: bool, cx: &mut Context<Self>) {
         if let Some(main) = self.main.take() {
             let path = self.path.clone();
             let _ = main.update(cx, |app, cx| {
-                app.resolvers = app.resolvers.saturating_sub(1);
-                app.toast(format!("Conflict resolved: {path}"), false, cx);
+                if resolved {
+                    app.toast(format!("Conflict resolved: {path}"), false, cx);
+                }
                 app.refresh_all(false, cx);
             });
         }
+    }
+
+    fn finish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave(true, cx);
         window.remove_window();
+    }
+
+    fn close_without_saving(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave(false, cx);
+        window.remove_window();
+    }
+
+    /// Called for the OS close button. Unsaved work opens the discard prompt
+    /// instead of disappearing silently.
+    fn close_requested(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let changed = self.dirty || self.user_edited || self.doc.regions.len() != self.initial_regions;
+        if changed && self.main.is_some() {
+            self.modal = Some((
+                "Discard the resolution?".into(),
+                "The file keeps its conflict markers, exactly as it was when you opened this window."
+                    .into(),
+                "Discard".into(),
+                true,
+                ModalKind::Discard,
+            ));
+            cx.notify();
+            return false;
+        }
+        self.leave(false, cx);
+        true
     }
 
     fn try_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1040,7 +1077,7 @@ impl Render for ResolverView {
                                             this.update_status();
                                             cx.notify();
                                         }
-                                        ModalKind::Discard => this.finish(window, cx),
+                                        ModalKind::Discard => this.close_without_saving(window, cx),
                                     }
                                 }))
                                 .child(

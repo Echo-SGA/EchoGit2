@@ -1407,7 +1407,12 @@ impl EchoApp {
             1 => self.history.scroll = v,
             2 => self.diff.scroll = v,
             3 => self.commit_diff.scroll = v,
-            4 => self.console.scroll = v,
+            4 => {
+                self.console.scroll = v;
+                // Re-enabled by the console render when the thumb reaches
+                // the bottom again.
+                self.console.follow_tail = false;
+            }
             _ => self.stash.scroll = v,
         }
     }
@@ -1795,12 +1800,17 @@ impl EchoApp {
         let view_h = { let v = self.console_scroll.view_h.get(); if v <= 0.0 { 500.0 } else { v } };
         let content_h = self.console.lines.len() as f32 * ROW_H;
         let maxs = (content_h - view_h).max(0.0);
-        let scroll = if self.console.scroll == f32::MAX {
-            self.console.scroll = maxs;
+        if self.console.scroll == f32::MAX {
+            self.console.follow_tail = true;
+        }
+        let scroll = if self.console.follow_tail {
             maxs
         } else {
             self.console.scroll.clamp(0.0, maxs)
         };
+        if !self.console.follow_tail && scroll + 0.5 >= maxs {
+            self.console.follow_tail = true;
+        }
         self.console.scroll = scroll;
         let mut container = div()
             .relative()
@@ -1811,7 +1821,9 @@ impl EchoApp {
                 let dy = f32::from(ev.delta.pixel_delta(px(ROW_H)).y);
                 let content = this.console.lines.len() as f32 * ROW_H;
                 let maxs = (content - this.console_scroll.view_h.get()).max(0.0);
-                this.console.scroll = (this.console.scroll - dy).clamp(0.0, maxs);
+                let next = (this.console.scroll - dy).clamp(0.0, maxs);
+                this.console.scroll = next;
+                this.console.follow_tail = next + 0.5 >= maxs;
                 cx.notify();
             }))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
@@ -1861,7 +1873,6 @@ impl EchoApp {
         let buttons_w = clear_w + stop_w + if running { 8.0 } else { 0.0 };
         let input_x = pad + 20.0;
         let input_w = f32::max(120.0, w - input_x - pad - buttons_w - 12.0);
-        let enabled = self.repo.is_some() && !self.busy;
 
         let edit = edit_line(
             &self.console.input,
@@ -2079,17 +2090,21 @@ impl EchoApp {
         let y = ((h - ch) / 2.0).max(16.0);
         let recent = self.recent_paths.clone();
         let view_h = self.recent.view_h.get();
-        let scroll = self.recent.scroll;
         let content_h = recent.len() as f32 * ROW;
+        // The list has a fixed height; clamp here as well because a removal can
+        // leave the old offset past the new end and render an empty list.
+        const RECENT_LIST_H: f32 = 122.0;
+        let scroll = self.recent.scroll.clamp(0.0, (content_h - RECENT_LIST_H).max(0.0));
+        self.recent.scroll = scroll;
 
         let mut recent_list = div()
             .relative()
             .w_full()
-            .h(px(122.0))
+            .h(px(RECENT_LIST_H))
             .overflow_hidden()
             .on_scroll_wheel(cx.listener(|this, ev: &ScrollWheelEvent, _, cx| {
                 let dy = f32::from(ev.delta.pixel_delta(px(ROW)).y);
-                let maxs = (this.recent_paths.len() as f32 * ROW - this.recent.view_h.get()).max(0.0);
+                let maxs = (this.recent_paths.len() as f32 * ROW - RECENT_LIST_H).max(0.0);
                 this.recent.scroll = (this.recent.scroll - dy).clamp(0.0, maxs);
                 cx.notify();
             }));

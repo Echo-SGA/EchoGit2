@@ -500,9 +500,11 @@ impl BranchInspector {
                 TextEdit::edit_key_pub(&mut self.query, &event.keystroke, cx);
                 if self.query.text != before {
                     self.recompute_rows();
+                    // Only a changed query should send the list back to the
+                    // top; Left/Right/Home just move the caret.
+                    self.selected = 0;
+                    self.scroll = 0.0;
                 }
-                self.selected = 0;
-                self.scroll = 0.0;
                 cx.notify();
             }
         }

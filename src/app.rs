@@ -70,7 +70,9 @@ impl ChangeRow {
     pub fn uid(&self) -> String {
         match self {
             ChangeRow::Header(t) => format!("h:{t}"),
-            ChangeRow::Item { path, .. } => format!("i:{path}"),
+            // A partially staged file has two rows with the same path; the
+            // flag keeps the selection on the row the user picked.
+            ChangeRow::Item { path, staged, .. } => format!("i:{staged}:{path}"),
         }
     }
 }
@@ -403,7 +405,6 @@ pub enum Pending {
     StashSave,
     DropStash(String),
     RestoreOriginal,
-    CloseResolver,
     Quit,
     None,
 }
@@ -503,7 +504,6 @@ pub struct EchoApp {
     pub bar_hot: Option<u8>,
     pub bar_drag: Option<(u8, f32)>,
     pub quit: bool,
-    pub resolvers: usize,
     pub last_title: String,
     /// Increments for every refresh; stale refreshes discard their results.
     pub refresh_seq: u64,
@@ -586,7 +586,6 @@ impl EchoApp {
             bar_hot: None,
             bar_drag: None,
             quit: false,
-            resolvers: 0,
             last_title: String::new(),
             refresh_seq: 0,
         };
@@ -741,6 +740,10 @@ impl EchoApp {
         self.head = None;
         self.diff_key = None;
         self.sel_change = None;
+        self.commits.clear();
+        self.sel_commit = None;
+        self.history.scroll = 0.0;
+        self.history.content_h = 0.0;
         self.stashes.clear();
         self.sel_stash = None;
         self.stash.scroll = 0.0;
@@ -984,13 +987,26 @@ impl EchoApp {
             };
         }
         offsets.push(y);
-        let old_uid = self
-            .sel_change
-            .and_then(|i| self.change_rows.get(i))
-            .map(|r| r.uid());
+        let old = self.sel_change.and_then(|i| self.change_rows.get(i)).and_then(|r| {
+            match r {
+                ChangeRow::Item { path, staged, .. } => Some((format!("i:{staged}:{path}"), path.clone())),
+                ChangeRow::Header(_) => None,
+            }
+        });
         self.change_rows = rows;
         self.change_offsets = offsets;
-        self.sel_change = old_uid.and_then(|uid| self.change_rows.iter().position(|r| r.uid() == uid && !r.is_header()));
+        self.sel_change = old.and_then(|(uid, path)| {
+            self.change_rows
+                .iter()
+                .position(|r| r.uid() == uid && !r.is_header())
+                .or_else(|| {
+                    // The file moved between the staged and unstaged groups
+                    // after the action, so follow its path instead.
+                    self.change_rows
+                        .iter()
+                        .position(|r| !r.is_header() && r.path().as_deref() == Some(path.as_str()))
+                })
+        });
         self.changes.scroll = 0.0;
         self.show_selected_diff(false, force_diff, cx);
     }
@@ -1036,10 +1052,18 @@ impl EchoApp {
         if self.commits.is_empty() {
             self.sel_commit = None;
             self.commit_diff.set_message("No commits yet.", c_muted());
-        } else if self.sel_commit.is_none() {
-            self.sel_commit = Some(0);
-            self.show_commit_diff(0, false, false, cx);
+            return;
         }
+        let idx = match self.sel_commit {
+            Some(i) if i < self.commits.len() => i,
+            _ => {
+                self.sel_commit = Some(0);
+                0
+            }
+        };
+        // History changed (new HEAD or a different repository), so the cached
+        // diff may belong to a different commit than the highlighted row.
+        self.show_commit_diff(idx, false, false, cx);
     }
 
     // ------------------------------------------------------------ selection / diffs
@@ -1064,6 +1088,7 @@ impl EchoApp {
         }
         self.diff_key = Some(key);
         let Some(root) = self.repo.clone() else { return };
+        let repo_token = self.repo.clone();
         let git = self.ensure_git();
         let path2 = path.clone();
         cx.spawn(async move |this, cx| {
@@ -1093,7 +1118,8 @@ impl EchoApp {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.sel_change != Some(idx) {
+                // A slow diff must not land in a different repository.
+                if this.repo != repo_token || this.sel_change != Some(idx) {
                     return;
                 }
                 match prepared {
@@ -1117,6 +1143,7 @@ impl EchoApp {
 
     pub fn show_commit_diff(&mut self, idx: usize, _force: bool, _switch: bool, cx: &mut Context<Self>) {
         let Some(c) = self.commits.get(idx).cloned() else { return };
+        let repo_token = self.repo.clone();
         let git = self.ensure_git();
         let hash = c.hash.clone();
         cx.spawn(async move |this, cx| {
@@ -1132,7 +1159,7 @@ impl EchoApp {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.sel_commit != Some(idx) {
+                if this.repo != repo_token || this.sel_commit != Some(idx) {
                     return;
                 }
                 match lines {
@@ -1699,7 +1726,8 @@ impl EchoApp {
         self.console.write("> ", c_accent());
         self.console.write(&shown, c_text());
         self.console.new_line();
-        self.console_scroll.scroll = f32::MAX;
+        self.console.scroll = f32::MAX;
+        self.console.follow_tail = true;
     }
 
     fn attach_console(
@@ -1715,6 +1743,7 @@ impl EchoApp {
         self.console_finished_toast = ok_text;
         self.console.error_tail = None;
         self.console.scroll = f32::MAX;
+        self.console.follow_tail = true;
 
         cx.spawn(async move |this, cx| {
             let mut done = false;
@@ -1740,7 +1769,9 @@ impl EchoApp {
                     let _ = this.update(cx, |this, cx| {
                         for ev in events {
                             match ev {
-                                ConsoleEvent::Chunk(text, is_err) => this.console.apply_chunk(&text, is_err),
+                                ConsoleEvent::Chunk(bytes, is_err) => {
+                                    this.console.apply_bytes(&bytes, is_err)
+                                }
                                 ConsoleEvent::StdoutDone => {}
                                 ConsoleEvent::Finished(code) => {
                                     this.finish_console(code, cx);
@@ -1771,6 +1802,7 @@ impl EchoApp {
         self.console.running = false;
         self.console.pid = None;
         *self.console.stdin.lock().unwrap() = None;
+        self.console.finish_stream();
         if !self.console.lines.last().map(|l| l.runs.is_empty()).unwrap_or(true) {
             self.console.new_line();
         }
@@ -1781,6 +1813,7 @@ impl EchoApp {
             self.console.write_line(&format!("\u{2713} done   ({secs:.1}s)"), c_done_green());
         }
         self.console.scroll = f32::MAX;
+        self.console.follow_tail = true;
         if code == 0 {
             if let Some(ok) = self.console_finished_toast.clone() {
                 self.toast(ok, false, cx);
@@ -1970,9 +2003,6 @@ impl EchoApp {
             }
             Some(Pending::RestoreOriginal) => {
                 let _ = cx;
-            }
-            Some(Pending::CloseResolver) => {
-                self.close_resolver(true, cx);
             }
             Some(Pending::Quit) => {
                 self.quit = true;
@@ -2570,7 +2600,6 @@ impl EchoApp {
         let Some(repo) = self.repo.clone() else { return };
         let weak = cx.weak_entity();
         let git = GitClient::new(repo.clone());
-        self.resolvers += 1;
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
@@ -2590,11 +2619,6 @@ impl EchoApp {
             let view = cx.new(|cx| crate::resolve::ResolverView::new(git.clone(), repo.clone(), p.clone(), weak.clone(), window, cx));
             cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
         });
-    }
-
-    pub fn close_resolver(&mut self, _saved: bool, cx: &mut Context<Self>) {
-        self.resolvers = self.resolvers.saturating_sub(1);
-        self.refresh_all(false, cx);
     }
 }
 

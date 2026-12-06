@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::conflict::{self, ConflictDoc, EncodingKind, LineKind};
 use crate::branches::{self, BranchSort};
-use crate::app::{cd_argument, clone_folder_name, doc_line_width, DocView};
+use crate::app::{cd_argument, clone_folder_name, doc_line_width, ChangeRow, DocView};
 use crate::console::{redact_command, Console, OUTPUT_CAP};
 use crate::diff::{self, DiffKind};
 use crate::git::{self, BranchInfo, ChangeItem, GitClient, RepoStatus};
@@ -18,6 +18,7 @@ use crate::help::{self, Style, Visual};
 use crate::settings;
 use crate::suggest;
 use crate::theme;
+use crate::ui::char_index;
 use crate::update;
 
 // ---------------------------------------------------------------- change items
@@ -80,10 +81,29 @@ fn diff_classification_matches_original_rules() {
     assert_eq!(diff::classify("new file mode 100644"), DiffKind::Meta);
     assert_eq!(diff::classify("Binary files a/x and b/x differ"), DiffKind::Meta);
     assert_eq!(diff::classify(" plain context"), DiffKind::Text);
+    assert_eq!(diff::classify("@@context line"), DiffKind::Text);
 
     assert_eq!(DiffKind::Added.color(), theme::c_green());
     assert_eq!(DiffKind::Removed.color(), theme::c_red());
     assert_eq!(DiffKind::Hunk.color(), theme::c_accent());
+}
+
+#[test]
+fn parse_diff_classifies_hunk_content_before_headers() {
+    let text = "--- a/x\n+++ b/x\n@@ -1,3 +1,3 @@\n---removed\n+++added\n@@context\n";
+    let lines = diff::parse_diff(text);
+    let by_text = |needle: &str| {
+        lines
+            .iter()
+            .find(|line| line.text == needle)
+            .unwrap_or_else(|| panic!("{needle} missing from diff"))
+            .kind
+    };
+    assert_eq!(by_text("---removed"), DiffKind::Removed);
+    assert_eq!(by_text("+++added"), DiffKind::Added);
+    assert_eq!(by_text("@@context"), DiffKind::Text);
+    assert_eq!(by_text("--- a/x"), DiffKind::Meta);
+    assert_eq!(by_text("+++ b/x"), DiffKind::Meta);
 }
 
 #[test]
@@ -184,6 +204,74 @@ fn console_backspace_and_stderr_base_color() {
     let mut err = Console::default();
     err.apply_chunk("bad", true);
     assert_eq!(err.lines[0].runs[0].1, theme::c_console_stderr());
+}
+
+#[test]
+fn console_utf8_split_across_reads_is_preserved() {
+    let mut c = Console::default();
+    let text = "привет, мир";
+    for byte in text.as_bytes() {
+        // Simulate a pipe whose 2048-byte reads land inside a UTF-8 symbol.
+        c.apply_bytes(std::slice::from_ref(byte), false);
+    }
+    c.finish_stream();
+    assert_eq!(c.lines[0].text(), text);
+    assert!(!c.lines[0].text().contains('\u{fffd}'));
+}
+
+#[test]
+fn console_ansi_and_crlf_split_across_reads() {
+    let mut c = Console::default();
+    c.apply_bytes(b"a\x1b[3", false);
+    c.apply_bytes(b"1mred\x1b[0m\r", false);
+    c.apply_bytes(b"\nb", false);
+    c.finish_stream();
+    assert_eq!(c.lines.len(), 2);
+    assert_eq!(c.lines[0].text(), "ared");
+    assert!(c
+        .lines[0]
+        .runs
+        .iter()
+        .any(|(t, col)| t == "red" && *col == theme::c_red()));
+    assert_eq!(c.lines[1].text(), "b");
+}
+
+#[test]
+fn console_finishes_a_truncated_utf8_tail() {
+    let mut c = Console::default();
+    // First two bytes of a three-byte symbol never receive the third one.
+    c.apply_bytes(&"€".as_bytes()[..2], false);
+    c.finish_stream();
+    assert_eq!(c.lines[0].text(), "\u{fffd}");
+}
+
+#[test]
+fn console_ansi_color_survives_a_chunk_boundary() {
+    let mut c = Console::default();
+    c.apply_chunk("\x1b[31mred", false);
+    c.apply_chunk(" text", false);
+    assert_eq!(c.lines[0].text(), "red text");
+    assert_eq!(c.lines[0].runs.len(), 1);
+    assert_eq!(c.lines[0].runs[0].1, theme::c_red());
+
+    // A reset returns the following text to the normal colour.
+    c.apply_chunk("\x1b[0m plain", false);
+    assert_eq!(c.lines[0].text(), "red text plain");
+    let last = c.lines[0].runs.last().unwrap();
+    assert_eq!(last.0, " plain");
+    assert_eq!(last.1, theme::c_text());
+}
+
+#[test]
+fn console_plain_text_still_works_through_apply_chunk() {
+    // The public text entry point used by the rest of the app and tests must
+    // keep working unchanged.
+    let mut c = Console::default();
+    c.apply_chunk("ok\n", false);
+    c.apply_chunk("done", false);
+    assert_eq!(c.lines.len(), 2);
+    assert_eq!(c.lines[0].text(), "ok");
+    assert_eq!(c.lines[1].text(), "done");
 }
 
 #[test]
@@ -378,6 +466,38 @@ fn conflict_document_flags_missing_separator() {
 }
 
 #[test]
+fn conflict_markers_with_unicode_labels_do_not_panic() {
+    let mut doc = ConflictDoc::default();
+    doc.lines = vec![
+        "<<<<<<<ВЕТКА".into(),
+        "ours".into(),
+        "=======".into(),
+        "theirs".into(),
+        ">>>>>>>ИХ".into(),
+    ];
+    doc.parse();
+    assert_eq!(doc.regions.len(), 1);
+    assert_eq!(doc.regions[0].current_label, "ВЕТКА");
+    assert_eq!(doc.regions[0].incoming_label, "ИХ");
+}
+
+#[test]
+fn conflict_markers_accept_non_default_marker_size() {
+    let mut doc = ConflictDoc::default();
+    doc.lines = vec![
+        "<<<<<<<< mine".into(),
+        "ours".into(),
+        "========".into(),
+        "theirs".into(),
+        ">>>>>>>> theirs".into(),
+    ];
+    doc.parse();
+    assert_eq!(doc.regions.len(), 1);
+    assert_eq!(doc.regions[0].current_label, "mine");
+    assert_eq!(doc.regions[0].incoming_label, "theirs");
+}
+
+#[test]
 fn conflict_paint_classifies_sides_and_truncates() {
     let lines: Vec<String> = [
         "ctx",
@@ -428,6 +548,59 @@ fn conflict_doc_defaults_are_text_and_utf8() {
     assert_eq!(doc.encoding_kind(), EncodingKind::Utf8);
     assert!(doc.regions.is_empty());
     assert!(!doc.binary);
+}
+
+#[test]
+fn conflict_editor_text_preserves_trailing_newlines() {
+    let mut doc = ConflictDoc::default();
+    doc.load_from_text("a\r\nb\r\n");
+    assert_eq!(doc.editor_text(), "a\nb\n");
+
+    doc.set_text("a\nb\nc\n");
+    assert_eq!(doc.final_text(), "a\r\nb\r\nc\r\n");
+
+    // Removing the trailing newline must actually remove it.
+    doc.set_text("a\nb");
+    assert_eq!(doc.final_text(), "a\r\nb");
+
+    doc.set_text("");
+    assert_eq!(doc.final_text(), "");
+}
+
+#[test]
+fn conflict_load_preserves_original_encoding_on_save() {
+    let repo = TempRepo::new("conflict-encoding");
+    init_repo(&repo);
+    let root = repo.dir.to_string_lossy().to_string();
+    let git = repo.git();
+
+    let bom = b"\xEF\xBB\xBF<<<<<<< HEAD\r\nours\r\n=======\r\ntheirs\r\n>>>>>>> x\r\n";
+    std::fs::write(repo.path("bom.txt"), bom).unwrap();
+    let mut doc = ConflictDoc::default();
+    assert!(doc.load(&git, &root, "bom.txt"));
+    assert_eq!(doc.encoding_kind(), EncodingKind::Utf8Bom);
+    doc.save().expect("save UTF-8 BOM file");
+    assert_eq!(std::fs::read(repo.path("bom.txt")).unwrap(), bom);
+
+    let text = "<<<<<<< HEAD\r\nнаши\r\n=======\r\nчужие\r\n>>>>>>> x\r\n";
+    let mut utf16 = vec![0xFF, 0xFE];
+    for unit in text.encode_utf16() {
+        utf16.extend_from_slice(&unit.to_le_bytes());
+    }
+    std::fs::write(repo.path("utf16.txt"), &utf16).unwrap();
+    let mut doc16 = ConflictDoc::default();
+    assert!(doc16.load(&git, &root, "utf16.txt"));
+    assert_eq!(doc16.encoding_kind(), EncodingKind::Utf16);
+    doc16.save().expect("save UTF-16 file");
+    assert_eq!(std::fs::read(repo.path("utf16.txt")).unwrap(), utf16);
+
+    let ansi = conflict::encode_cp1251("<<<<<<< HEAD\r\nПривет\r\n=======\r\nПока\r\n>>>>>>> x\r\n");
+    std::fs::write(repo.path("ansi.txt"), &ansi).unwrap();
+    let mut doc_ansi = ConflictDoc::default();
+    assert!(doc_ansi.load(&git, &root, "ansi.txt"));
+    assert_eq!(doc_ansi.encoding_kind(), EncodingKind::Ansi);
+    doc_ansi.save().expect("save ANSI file");
+    assert_eq!(std::fs::read(repo.path("ansi.txt")).unwrap(), ansi);
 }
 
 // ---------------------------------------------------------------- settings
@@ -1139,4 +1312,44 @@ fn doc_view_tracks_horizontal_extent() {
     view.hscroll = 123.0;
     view.set_diff("+short");
     assert_eq!(view.hscroll, 0.0, "new diffs start at the left edge");
+}
+
+#[test]
+fn char_index_never_lands_inside_a_multibyte_char() {
+    assert_eq!(char_index("аб", 0, 4, 0), 0);
+    assert_eq!(char_index("аб", 0, 4, 1), 2);
+    assert_eq!(char_index("аб", 0, 4, 2), 4);
+    // Moving down from a long ASCII line into a shorter Cyrillic one used to
+    // return byte offset 3, the middle of 'б'.
+    let text = "aaaaaaaa\nаб";
+    let idx = char_index(text, text.find('\n').unwrap() + 1, text.len(), 8);
+    assert!(text.is_char_boundary(idx));
+    assert_eq!(idx, text.len());
+}
+
+fn sample_change_row(path: &str, staged: bool) -> ChangeRow {
+    ChangeRow::Item {
+        path: path.into(),
+        name: path.into(),
+        dir: String::new(),
+        badge: 'M',
+        color: 0,
+        staged,
+        orig: String::new(),
+        untracked: false,
+        conflicted: false,
+    }
+}
+
+#[test]
+fn change_row_uid_distinguishes_staged_and_unstaged_rows() {
+    let unstaged = sample_change_row("a.txt", false);
+    let staged = sample_change_row("a.txt", true);
+    assert_ne!(unstaged.uid(), staged.uid());
+    assert_eq!(unstaged.uid(), "i:false:a.txt");
+    assert_eq!(staged.uid(), "i:true:a.txt");
+    assert_ne!(
+        ChangeRow::Header("Unstaged".into()).uid(),
+        ChangeRow::Header("Staged".into()).uid()
+    );
 }

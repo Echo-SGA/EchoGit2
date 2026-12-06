@@ -56,6 +56,18 @@ pub struct Console {
     pub pid: Option<u32>,
     pub stdin: Arc<Mutex<Option<ChildStdin>>>,
     pub scroll: f32,
+    /// Keep the viewport pinned to the newest output until the user scrolls up.
+    pub follow_tail: bool,
+    /// Incomplete UTF-8 sequences left at the end of the previous read,
+    /// tracked separately because stdout and stderr are independent streams.
+    utf8_pending_out: Vec<u8>,
+    utf8_pending_err: Vec<u8>,
+    /// Incomplete ANSI escape sequence left at the end of the previous chunk.
+    ansi_pending: String,
+    /// SGR colour carried over from a previous chunk, if it was not reset.
+    ansi_color: Option<u32>,
+    /// A bare `\r` at the end of a chunk may be the first half of `\r\n`.
+    pending_cr: bool,
     pub input: TextEdit,
     pub suggestion: Option<usize>,
     pub suggestions: Vec<String>,
@@ -75,6 +87,12 @@ impl Default for Console {
             pid: None,
             stdin: Arc::new(Mutex::new(None)),
             scroll: 0.0,
+            follow_tail: true,
+            utf8_pending_out: Vec::new(),
+            utf8_pending_err: Vec::new(),
+            ansi_pending: String::new(),
+            ansi_color: None,
+            pending_cr: false,
             input: TextEdit::default(),
             suggestion: None,
             suggestions: Vec::new(),
@@ -88,6 +106,12 @@ impl Console {
         self.lines = vec![ConsoleLine::default()];
         self.chars = 0;
         self.scroll = 0.0;
+        self.follow_tail = true;
+        self.utf8_pending_out.clear();
+        self.utf8_pending_err.clear();
+        self.ansi_pending.clear();
+        self.ansi_color = None;
+        self.pending_cr = false;
     }
 
     /// Recolour existing output after a theme change. Runs keep their role
@@ -161,28 +185,122 @@ impl Console {
         }
     }
 
-    /// Streaming chunk from stdout (err = true uses the pink error base color).
-    pub fn apply_chunk(&mut self, s: &str, is_err: bool) {
-        if s.is_empty() {
+    /// Decode a raw read from the child process without splitting UTF-8
+    /// characters at the buffer boundary.
+    pub fn apply_bytes(&mut self, bytes: &[u8], is_err: bool) {
+        if bytes.is_empty() {
             return;
         }
+        let pending = if is_err {
+            &mut self.utf8_pending_err
+        } else {
+            &mut self.utf8_pending_out
+        };
+        pending.extend_from_slice(bytes);
+        let buf = std::mem::take(pending);
+        match std::str::from_utf8(&buf) {
+            Ok(text) => self.apply_chunk(text, is_err),
+            Err(err) if err.error_len().is_none() => {
+                // Only the tail is incomplete: decode the valid prefix and
+                // keep the rest for the next read.
+                let valid = err.valid_up_to();
+                let tail = buf[valid..].to_vec();
+                if is_err {
+                    self.utf8_pending_err = tail;
+                } else {
+                    self.utf8_pending_out = tail;
+                }
+                let text = String::from_utf8_lossy(&buf[..valid]).into_owned();
+                if !text.is_empty() {
+                    self.apply_chunk(&text, is_err);
+                }
+            }
+            // Genuinely invalid bytes cannot be completed later, so replace
+            // them now instead of stalling the decoder forever.
+            Err(_) => self.apply_chunk(&String::from_utf8_lossy(&buf), is_err),
+        }
+    }
+
+    /// Flush any partial UTF-8/CR state when the child process has finished.
+    pub fn finish_stream(&mut self) {
+        for is_err in [false, true] {
+            let pending = if is_err {
+                std::mem::take(&mut self.utf8_pending_err)
+            } else {
+                std::mem::take(&mut self.utf8_pending_out)
+            };
+            if !pending.is_empty() {
+                let text = String::from_utf8_lossy(&pending).into_owned();
+                self.apply_chunk(&text, is_err);
+            }
+        }
+        if self.pending_cr {
+            self.pending_cr = false;
+            self.erase_current_line();
+            self.trim();
+        }
+        // A final ANSI sequence that never received its terminator is noise;
+        // drop it like the old parser did.
+        self.ansi_pending.clear();
+    }
+
+    /// Streaming chunk from stdout (err = true uses the pink error base color).
+    pub fn apply_chunk(&mut self, s: &str, is_err: bool) {
+        if s.is_empty() && self.ansi_pending.is_empty() && !self.pending_cr {
+            return;
+        }
+        let combined;
+        let s = if self.ansi_pending.is_empty() {
+            s
+        } else {
+            combined = format!("{}{}", std::mem::take(&mut self.ansi_pending), s);
+            &combined
+        };
         let base = if is_err { theme::c_console_stderr() } else { theme::c_text() };
-        let mut cur_color = base;
-        let bytes: Vec<char> = s.chars().collect();
+        let mut cur_color = self.ansi_color.unwrap_or(base);
+        let chars: Vec<char> = s.chars().collect();
         let mut run = String::new();
         let mut i = 0usize;
-        while i < bytes.len() {
-            let ch = bytes[i];
+
+        if self.pending_cr {
+            self.pending_cr = false;
+            if chars.first() == Some(&'\n') {
+                self.new_line();
+                i = 1;
+            } else {
+                self.erase_current_line();
+            }
+        }
+
+        while i < chars.len() {
+            let ch = chars[i];
             if ch == '\u{1b}' {
                 self.flush_run(&mut run, cur_color);
-                i = Self::parse_ansi(&bytes, i, &mut cur_color);
+                if !Self::ansi_complete(&chars, i) {
+                    let tail: String = chars[i..].iter().collect();
+                    // Keep a bounded fragment so a malformed stream cannot
+                    // grow the buffer without limit.
+                    if tail.len() <= 64 {
+                        self.ansi_pending = tail;
+                    }
+                    self.ansi_color = if cur_color == base { None } else { Some(cur_color) };
+                    self.trim();
+                    return;
+                }
+                i = Self::parse_ansi(&chars, i, &mut cur_color);
                 continue;
             }
             if ch == '\r' {
                 self.flush_run(&mut run, cur_color);
-                if i + 1 < bytes.len() && bytes[i + 1] == '\n' {
+                if i + 1 < chars.len() && chars[i + 1] == '\n' {
                     self.new_line();
                     i += 2;
+                    continue;
+                }
+                if i + 1 == chars.len() {
+                    // Might be the first half of a CRLF split across reads.
+                    self.pending_cr = true;
+                    i += 1;
                     continue;
                 }
                 self.erase_current_line();
@@ -205,7 +323,24 @@ impl Console {
             i += 1;
         }
         self.flush_run(&mut run, cur_color);
+        self.ansi_color = if cur_color == base { None } else { Some(cur_color) };
         self.trim();
+    }
+
+    fn ansi_complete(s: &[char], i: usize) -> bool {
+        let mut j = i + 1;
+        if j >= s.len() {
+            return false;
+        }
+        if s[j] == '[' {
+            j += 1;
+            while j < s.len() && !(s[j] >= '@' && s[j] <= '~') {
+                j += 1;
+            }
+            j < s.len()
+        } else {
+            true
+        }
     }
 
     fn flush_run(&mut self, run: &mut String, color: u32) {
@@ -391,7 +526,7 @@ pub fn redact_command(cmd: &str) -> String {
 }
 
 pub enum ConsoleEvent {
-    Chunk(String, bool),
+    Chunk(Vec<u8>, bool),
     StdoutDone,
     Finished(i32),
     Failed(String),
@@ -425,7 +560,7 @@ pub fn spawn_git(
     work_dir: &str,
     stdin: Arc<Mutex<Option<ChildStdin>>>,
 ) -> (mpsc::Receiver<ConsoleEvent>, u32) {
-    let mut command = Command::new("git");
+    let mut command = Command::new(crate::git::find_git());
     command.args(args);
     spawn_stream(command, work_dir, stdin)
 }
@@ -474,8 +609,7 @@ fn spawn_stream(
                 match so.read(&mut buf) {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
-                        let text = String::from_utf8_lossy(&buf[..n]).into_owned();
-                        if out_tx.send(ConsoleEvent::Chunk(text, false)).is_err() {
+                        if out_tx.send(ConsoleEvent::Chunk(buf[..n].to_vec(), false)).is_err() {
                             break;
                         }
                     }
@@ -492,8 +626,7 @@ fn spawn_stream(
                 match se.read(&mut buf) {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
-                        let text = String::from_utf8_lossy(&buf[..n]).into_owned();
-                        if err_tx.send(ConsoleEvent::Chunk(text, true)).is_err() {
+                        if err_tx.send(ConsoleEvent::Chunk(buf[..n].to_vec(), true)).is_err() {
                             break;
                         }
                     }
