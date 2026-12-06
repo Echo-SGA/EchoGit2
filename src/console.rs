@@ -348,6 +348,48 @@ impl Console {
     }
 }
 
+/// Hide credentials embedded in URL userinfo before a command is echoed to the
+/// console or stored in its history.
+///
+/// `https://user:token@host/repo.git` becomes `https://user:***@host/repo.git`
+/// and `https://token@host/repo.git` becomes `https://***@host/repo.git`.
+/// Non-URL text (including `git@host:repo` SSH remotes) is left untouched.
+pub fn redact_command(cmd: &str) -> String {
+    let mut out = String::with_capacity(cmd.len());
+    let mut rest = cmd;
+    loop {
+        let Some(scheme_end) = rest.find("://") else {
+            out.push_str(rest);
+            break;
+        };
+        let after = scheme_end + 3;
+        out.push_str(&rest[..after]);
+        let tail = &rest[after..];
+        let token_end = tail
+            .find(|c: char| c.is_whitespace() || c == '"' || c == '\'')
+            .unwrap_or(tail.len());
+        let token = &tail[..token_end];
+        let authority_end = token
+            .find(|c: char| c == '/' || c == '?' || c == '#')
+            .unwrap_or(token.len());
+        match token[..authority_end].rfind('@') {
+            Some(at) => {
+                let userinfo = &token[..at];
+                if let Some((user, _)) = userinfo.split_once(':') {
+                    out.push_str(user);
+                    out.push_str(":***@");
+                } else {
+                    out.push_str("***@");
+                }
+                out.push_str(&token[at + 1..]);
+            }
+            None => out.push_str(token),
+        }
+        rest = &tail[token_end..];
+    }
+    out
+}
+
 pub enum ConsoleEvent {
     Chunk(String, bool),
     StdoutDone,
@@ -357,7 +399,6 @@ pub enum ConsoleEvent {
 
 /// Launch `cmd.exe /d /s /c "chcp 65001>nul & <cmd>"`, streaming output through a channel.
 pub fn spawn_command(cmd: &str, work_dir: &str, stdin: Arc<Mutex<Option<ChildStdin>>>) -> (mpsc::Receiver<ConsoleEvent>, u32) {
-    let (tx, rx) = mpsc::channel();
     let mut command = Command::new("cmd.exe");
     command.arg("/d").arg("/s").arg("/c");
     // Pass the whole command line as one raw argument. Letting Command build
@@ -368,12 +409,33 @@ pub fn spawn_command(cmd: &str, work_dir: &str, stdin: Arc<Mutex<Option<ChildStd
     {
         use std::os::windows::process::CommandExt;
         command.raw_arg(format!("\"chcp 65001>nul & {cmd}\""));
-        command.creation_flags(0x0800_0000);
     }
     #[cfg(not(windows))]
     {
         command.arg(format!("chcp 65001>nul & {cmd}"));
     }
+    spawn_stream(command, work_dir, stdin)
+}
+
+/// Run `git` directly with an argument vector, streaming output through the
+/// console channel. Bypassing `cmd.exe` keeps user-supplied URLs and branch
+/// names free of shell quoting and `%VAR%` expansion.
+pub fn spawn_git(
+    args: &[String],
+    work_dir: &str,
+    stdin: Arc<Mutex<Option<ChildStdin>>>,
+) -> (mpsc::Receiver<ConsoleEvent>, u32) {
+    let mut command = Command::new("git");
+    command.args(args);
+    spawn_stream(command, work_dir, stdin)
+}
+
+fn spawn_stream(
+    mut command: Command,
+    work_dir: &str,
+    stdin: Arc<Mutex<Option<ChildStdin>>>,
+) -> (mpsc::Receiver<ConsoleEvent>, u32) {
+    let (tx, rx) = mpsc::channel();
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -385,6 +447,12 @@ pub fn spawn_command(cmd: &str, work_dir: &str, stdin: Arc<Mutex<Option<ChildStd
         .env("TERM", "dumb");
     if !work_dir.is_empty() {
         command.current_dir(work_dir);
+    }
+    // GUI app: never flash a console window for the child process.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
     }
     let mut child = match command.spawn() {
         Ok(c) => c,

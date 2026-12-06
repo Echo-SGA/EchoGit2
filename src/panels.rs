@@ -133,16 +133,16 @@ impl EchoApp {
                 .top(px(y))
                 .w(px(62.0))
                 .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                    let cmd = if let Some(st) = &this.status {
+                    let mut args = vec!["push".to_string()];
+                    if let Some(st) = &this.status {
                         if !st.detached && st.upstream.is_empty() && !st.branch.is_empty() {
-                            format!("git push -u origin {} --progress", crate::git::quote_cmd(&st.branch))
-                        } else {
-                            "git push --progress".to_string()
+                            args.push("-u".to_string());
+                            args.push("origin".to_string());
+                            args.push(st.branch.clone());
                         }
-                    } else {
-                        "git push --progress".to_string()
-                    };
-                    this.run_console_command(cmd, Some("Push complete".into()), cx);
+                    }
+                    args.push("--progress".to_string());
+                    this.run_console_git(args, Some("Push complete".into()), cx);
                 }))
                 .child(button("btn-push", "Push", BtnKind::Ghost, false, has_repo && !busy, Some(30.0)).w(px(62.0))),
         );
@@ -263,7 +263,9 @@ impl EchoApp {
 
     fn changes_head(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let w = f32::from(self.window_size.width);
-        let count = self.status.as_ref().map(|s| s.items.len()).unwrap_or(0);
+        // Count what the list actually shows (a partially staged file appears
+        // in both sections), not the number of unique status entries.
+        let count = self.change_rows.iter().filter(|r| !r.is_header()).count();
         let title = if count > 0 {
             format!("CHANGES  \u{00b7}  {count}")
         } else {
@@ -2131,7 +2133,7 @@ impl EchoApp {
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this: &mut Self, ev: &MouseDownEvent, _, cx| {
                         this.recent_sel = Some(idx);
                         let path = this.recent_paths.get(idx).cloned().unwrap_or_default();
-                        this.menu = Some(
+                        this.open_menu(
                             Menu::new(f32::from(ev.position.x), f32::from(ev.position.y))
                                 .item("Open", MenuAction::OpenRecent(path.clone()))
                                 .item("Remove from list", MenuAction::RemoveRecent(path)),
@@ -2344,39 +2346,37 @@ impl EchoApp {
         let viewport_w = f32::from(self.window_size.width);
         let viewport_h = f32::from(self.window_size.height);
         let margin = 8.0;
-        let menu_h = 10.0
+        let content_h = 10.0
             + menu
                 .items
                 .iter()
                 .map(|item| if item.separator { 9.0 } else { 22.0 })
                 .sum::<f32>();
+        // Long menus (for example the branch dropdown) are capped to the
+        // window height and scrolled instead of running off-screen, where the
+        // last entries could never be reached.
+        let available_h = (viewport_h - margin * 2.0).max(40.0);
+        let view_h = content_h.min(available_h);
+        let max_scroll = (content_h - view_h).max(0.0);
+        let scroll = self.menu_scroll.clamp(0.0, max_scroll);
+        self.menu_scroll = scroll;
         let max_x = (viewport_w - menu.width - margin).max(margin);
-        let max_y = (viewport_h - menu_h - margin).max(margin);
+        let max_y = (viewport_h - view_h - margin).max(margin);
         let x = menu.x.clamp(margin, max_x);
         let y = menu.y.clamp(margin, max_y);
 
-        let mut box_el = div()
+        let mut inner = div()
             .absolute()
-            .left(px(x))
-            .top(px(y))
-            .w(px(menu.width))
-            .rounded(px(6.0))
-            .bg(rgb(c_surface2()))
-            .border_1()
-            .border_color(rgb(c_border()))
+            .left(px(0.0))
+            .top(px(-scroll))
+            .w_full()
             .py(px(5.0))
             .px(px(3.0))
             .flex()
-            .flex_col()
-            // Keep clicks inside the menu from reaching the full-screen
-            // dismiss layer, which would close the menu on mouse-down before
-            // the item's mouse-up handler can run its action.
-            .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| {
-                cx.stop_propagation();
-            }));
+            .flex_col();
         for (mi, item) in menu.items.clone().into_iter().enumerate() {
             if item.separator {
-                box_el = box_el.child(
+                inner = inner.child(
                     div()
                         .h(px(9.0))
                         .w_full()
@@ -2393,7 +2393,7 @@ impl EchoApp {
             } else {
                 format!("    {}", item.label)
             };
-            box_el = box_el.child(
+            inner = inner.child(
                 div()
                     .id(("menu-item", mi))
                     .mx(px(0.0))
@@ -2415,6 +2415,31 @@ impl EchoApp {
                     .child(label),
             );
         }
+        let box_el = div()
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(menu.width))
+            .h(px(view_h))
+            .relative()
+            .overflow_hidden()
+            .rounded(px(6.0))
+            .bg(rgb(c_surface2()))
+            .border_1()
+            .border_color(rgb(c_border()))
+            .on_scroll_wheel(cx.listener(move |this, ev: &ScrollWheelEvent, _, cx| {
+                let dy = f32::from(ev.delta.pixel_delta(px(22.0)).y);
+                this.menu_scroll = (this.menu_scroll - dy).clamp(0.0, max_scroll);
+                cx.stop_propagation();
+                cx.notify();
+            }))
+            // Keep clicks inside the menu from reaching the full-screen
+            // dismiss layer, which would close the menu on mouse-down before
+            // the item's mouse-up handler can run its action.
+            .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| {
+                cx.stop_propagation();
+            }))
+            .child(inner);
         let box_el = dropdown_enter("menu-pop", box_el);
         div()
             .absolute()
@@ -2449,17 +2474,23 @@ impl EchoApp {
                 self.run_console_command("git fetch --progress".into(), Some("Fetch complete".into()), cx)
             }
             MenuAction::Checkout(b) => self.checkout(&b, cx),
-            MenuAction::StashApply(s) => self.run_git_action(
-                format!("stash apply {}", crate::git::quote(&s)),
-                Some("Stash applied".into()),
-                cx,
-            ),
-            MenuAction::StashPop(s) => self.run_git_action(
-                format!("stash pop {}", crate::git::quote(&s)),
-                Some("Stash popped".into()),
-                cx,
-            ),
-            MenuAction::StashDrop(s) => self.confirm_drop_stash(s, cx),
+            MenuAction::StashApply(k) => {
+                let selector = self.stash_selector(&k);
+                self.run_git_action(
+                    format!("stash apply {}", crate::git::quote(&selector)),
+                    Some("Stash applied".into()),
+                    cx,
+                )
+            }
+            MenuAction::StashPop(k) => {
+                let selector = self.stash_selector(&k);
+                self.run_git_action(
+                    format!("stash pop {}", crate::git::quote(&selector)),
+                    Some("Stash popped".into()),
+                    cx,
+                )
+            }
+            MenuAction::StashDrop(k) => self.confirm_drop_stash(k, cx),
             MenuAction::CopyText(t) => self.copy_text(&t, cx),
             MenuAction::Stage => self.stage_selected(cx),
             MenuAction::Unstage => self.unstage_selected(cx),

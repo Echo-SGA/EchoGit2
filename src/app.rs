@@ -2,6 +2,7 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::prelude::*;
@@ -254,9 +255,57 @@ pub fn clone_folder_name(url: &str) -> String {
         .collect();
     name = name.trim().trim_matches('.').trim().to_string();
     if name.is_empty() {
-        "repository".to_string()
+        return "repository".to_string();
+    }
+    // Windows refuses reserved device names as folder names.
+    const MAX_LEN: usize = 80;
+    if name.chars().count() > MAX_LEN {
+        name = name.chars().take(MAX_LEN).collect::<String>();
+        name = name.trim().trim_end_matches(['.', ' ']).to_string();
+        if name.is_empty() {
+            return "repository".to_string();
+        }
+    }
+    let upper = name.to_ascii_uppercase();
+    let stem = upper.split('.').next().unwrap_or("");
+    let reserved = matches!(stem, "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && matches!(stem.as_bytes()[3], b'1'..=b'9'));
+    if reserved {
+        format!("{name}-repo")
     } else {
         name
+    }
+}
+
+/// Render a `git` argument vector for the console echo. Only arguments that
+/// need quoting are wrapped, so the log line looks like a normal command.
+fn display_git_args(args: &[String]) -> String {
+    args.iter()
+        .map(|a| {
+            if a.chars().any(|c| c.is_whitespace() || c == '"') {
+                git::quote_cmd(a)
+            } else {
+                a.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Return the argument after a `cd`-style prefix (`cd ..`, `cd\`, `cd /tmp`).
+pub(crate) fn cd_argument(cmd: &str) -> Option<&str> {    let bytes = cmd.as_bytes();
+    if bytes.len() < 3
+        || !bytes[0].eq_ignore_ascii_case(&b'c')
+        || !bytes[1].eq_ignore_ascii_case(&b'd')
+    {
+        return None;
+    }
+    let rest = &cmd[2..];
+    match rest.chars().next()? {
+        ' ' | '\t' | '\\' | '/' | '.' => Some(rest),
+        _ => None,
     }
 }
 
@@ -392,6 +441,9 @@ pub struct EchoApp {
     pub git_version: String,
     pub tab: usize,
     pub busy: bool,
+    /// Incremented whenever work starts. A background refresh only clears the
+    /// busy state if no newer operation has started in the meantime.
+    pub busy_epoch: u64,
     pub working_text: Option<String>,
     pub toast: Option<(String, bool, u64)>,
     pub toast_seq: u64,
@@ -433,6 +485,7 @@ pub struct EchoApp {
 
     pub help_lang: String,
     pub menu: Option<Menu>,
+    pub menu_scroll: f32,
     pub menu_anchor: Option<(f32, f32, bool)>,
     pub modal: Option<Modal>,
     pub modal_prompt_is_branch: bool,
@@ -452,6 +505,8 @@ pub struct EchoApp {
     pub quit: bool,
     pub resolvers: usize,
     pub last_title: String,
+    /// Increments for every refresh; stale refreshes discard their results.
+    pub refresh_seq: u64,
 }
 
 impl EchoApp {
@@ -479,6 +534,7 @@ impl EchoApp {
             git_version,
             tab: 0,
             busy: false,
+            busy_epoch: 0,
             working_text: None,
             toast: None,
             toast_seq: 0,
@@ -512,6 +568,7 @@ impl EchoApp {
             drag_split: None,
             help_lang: settings.help_lang.clone(),
             menu: None,
+            menu_scroll: 0.0,
             menu_anchor: None,
             modal: None,
             modal_prompt_is_branch: false,
@@ -531,6 +588,7 @@ impl EchoApp {
             quit: false,
             resolvers: 0,
             last_title: String::new(),
+            refresh_seq: 0,
         };
         window.focus(&app.focus_handle, cx);
         let weak = cx.weak_entity();
@@ -616,9 +674,18 @@ impl EchoApp {
     }
 
     pub fn set_working(&mut self, working: bool, text: Option<String>, cx: &mut Context<Self>) {
+        if working {
+            self.busy_epoch = self.busy_epoch.wrapping_add(1);
+        }
         self.busy = working;
         self.working_text = if working { text } else { None };
         cx.notify();
+    }
+
+    /// Show a popup menu with its scroll offset reset to the top.
+    pub fn open_menu(&mut self, menu: Menu) {
+        self.menu_scroll = 0.0;
+        self.menu = Some(menu);
     }
 
     pub fn active_repo(&self) -> Option<&str> {
@@ -681,7 +748,7 @@ impl EchoApp {
         self.commit_diff = DocView::message("Select a commit to see its details.", c_muted());
         self.split = -1.0;
         self.set_working(true, Some("Loading repository\u{2026}".into()), cx);
-        self.refresh_all(false, cx);
+        self.refresh_after_action(cx);
         cx.notify();
     }
 
@@ -741,10 +808,27 @@ impl EchoApp {
     // ------------------------------------------------------------ data refresh
 
     pub fn refresh_all(&mut self, show_busy: bool, cx: &mut Context<Self>) {
+        self.refresh_all_impl(show_busy, false, cx);
+    }
+
+    /// Refresh after a Git action or repository load finished. This also ends
+    /// the busy state, but only for the operation that started the refresh: a
+    /// newer operation has a newer epoch, and a stale snapshot is discarded by
+    /// `refresh_seq`.
+    pub(crate) fn refresh_after_action(&mut self, cx: &mut Context<Self>) {
+        self.refresh_all_impl(false, true, cx);
+    }
+
+    fn refresh_all_impl(&mut self, show_busy: bool, release_busy: bool, cx: &mut Context<Self>) {
         let Some(root) = self.repo.clone() else { return };
+        self.refresh_seq = self.refresh_seq.wrapping_add(1);
+        let seq = self.refresh_seq;
         if show_busy {
             self.set_working(true, Some("Refreshing\u{2026}".into()), cx);
         }
+        // Remember which operation owns the busy state. An older refresh must
+        // not clear the spinner of a newer commit/push that started meanwhile.
+        let busy_epoch = self.busy_epoch;
         let token_git = self.ensure_git();
         let known_head = self.head.clone();
         // Background refreshes are often triggered by focus changes where the
@@ -754,7 +838,7 @@ impl EchoApp {
         let selected_stash = self
             .sel_stash
             .and_then(|i| self.stashes.get(i))
-            .map(|s| s.selector.clone());
+            .map(|s| s.hash.clone());
         // A manual refresh should also refresh relative commit dates even when
         // HEAD has not moved; background refreshes reuse the cached history.
         let force_history = show_busy;
@@ -791,12 +875,33 @@ impl EchoApp {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                // A repo switch makes this snapshot stale; the refresh for the
+                // new repo owns the busy state.
                 if this.repo.as_deref() != Some(root.as_str()) {
                     return;
                 }
+                // A newer refresh replaced this one. Still release the busy
+                // state if this refresh was the one responsible for it, so an
+                // unrelated refresh cannot leave the spinner running forever.
+                if this.refresh_seq != seq {
+                    if (show_busy || release_busy)
+                        && this.busy
+                        && this.busy_epoch == busy_epoch
+                    {
+                        this.set_working(false, None, cx);
+                    }
+                    return;
+                }
                 let history_changed = log.is_some();
-                this.status = Some(st);
-                this.status_text = this.status_line();
+                let status_ok = !st.failed;
+                if status_ok {
+                    this.status = Some(st);
+                    this.status_text = this.status_line();
+                    this.populate_changes(show_busy, cx);
+                    if let Some(scroll) = keep_changes_scroll {
+                        this.changes.scroll = scroll;
+                    }
+                }
                 this.head = head;
                 if let Some(log) = log {
                     this.commits = log;
@@ -804,21 +909,27 @@ impl EchoApp {
                 this.branches = br;
                 this.stashes = stash;
                 this.sel_stash = selected_stash
-                    .and_then(|sel| this.stashes.iter().position(|s| s.selector == sel));
+                    .and_then(|hash| this.stashes.iter().position(|s| s.hash == hash));
                 if this.sel_stash.is_none() && !this.stashes.is_empty() {
                     this.sel_stash = Some(0);
-                }
-                this.populate_changes(show_busy, cx);
-                if let Some(scroll) = keep_changes_scroll {
-                    this.changes.scroll = scroll;
                 }
                 if history_changed {
                     this.populate_history(cx);
                 }
                 if show_busy {
-                    this.set_working(false, None, cx);
-                    this.toast("Up to date", false, cx);
-                } else {
+                    if status_ok {
+                        this.toast("Up to date", false, cx);
+                    } else {
+                        this.toast("Could not read repository status", true, cx);
+                    }
+                }
+                // Only the refresh that set the busy state (or the action that
+                // owns it) may end it; a focus refresh never clears someone
+                // else's spinner.
+                if (show_busy || release_busy)
+                    && this.busy
+                    && this.busy_epoch == busy_epoch
+                {
                     this.set_working(false, None, cx);
                 }
                 cx.notify();
@@ -1041,6 +1152,10 @@ impl EchoApp {
         if self.busy {
             return;
         }
+        if self.console.running {
+            self.toast("A console command is already running", true, cx);
+            return;
+        }
         self.console.echo_git(&args);
         self.set_working(true, Some("Running git\u{2026}".into()), cx);
         let git = GitClient::new(root);
@@ -1056,7 +1171,7 @@ impl EchoApp {
                 } else if let Some(m) = ok_message {
                     this.toast(m, false, cx);
                 }
-                this.refresh_all(false, cx);
+                this.refresh_after_action(cx);
                 cx.notify();
             });
         })
@@ -1079,6 +1194,9 @@ impl EchoApp {
         if !row.staged() {
             return;
         }
+        if self.busy || self.console.running {
+            return;
+        }
         let path = row.path().unwrap_or("").to_string();
         let Some(root) = self.repo.clone() else { return };
         self.console.echo_git(&format!("reset -q HEAD -- {}", git::quote(&path)));
@@ -1091,7 +1209,7 @@ impl EchoApp {
                     this.console.note(&r.text(), true);
                     this.show_error("Git error", "Could not unstage this file.", Some(r.text()), cx);
                 }
-                this.refresh_all(false, cx);
+                this.refresh_after_action(cx);
             });
         })
         .detach();
@@ -1133,6 +1251,9 @@ impl EchoApp {
     }
 
     pub fn do_discard(&mut self, item: ChangeItem, cx: &mut Context<Self>) {
+        if self.busy || self.console.running {
+            return;
+        }
         let Some(root) = self.repo.clone() else { return };
         self.console.echo_git(&format!(
             "{}{}",
@@ -1151,14 +1272,14 @@ impl EchoApp {
                 } else {
                     this.toast(if untracked { "File deleted" } else { "Changes discarded" }, false, cx);
                 }
-                this.refresh_all(false, cx);
+                this.refresh_after_action(cx);
             });
         })
         .detach();
     }
 
     pub fn commit(&mut self, cx: &mut Context<Self>) {
-        if self.repo.is_none() || self.busy {
+        if self.repo.is_none() || self.busy || self.console.running {
             return;
         }
         let msg = self.commit_edit.text.trim().to_string();
@@ -1203,7 +1324,7 @@ impl EchoApp {
                 this.amend = false;
                 this.focus = Focus::None;
                 this.toast("Commit created", false, cx);
-                this.refresh_all(false, cx);
+                this.refresh_after_action(cx);
             });
         })
         .detach();
@@ -1250,7 +1371,7 @@ impl EchoApp {
             menu = menu.item("(no branches)", MenuAction::None);
         }
         menu.width = 260.0;
-        self.menu = Some(menu);
+        self.open_menu(menu);
         cx.notify();
     }
 
@@ -1258,7 +1379,7 @@ impl EchoApp {
         let menu = Menu::new(x, y)
             .item("Open repository\u{2026}", MenuAction::OpenRepo)
             .item("Clone repository\u{2026}", MenuAction::CloneRepo);
-        self.menu = Some(menu);
+        self.open_menu(menu);
         cx.notify();
     }
 
@@ -1323,18 +1444,19 @@ impl EchoApp {
         self.focus = Focus::Console;
         self.console.work_dir = parent;
         self.console_open_after = None;
+        let args = vec![
+            "clone".to_string(),
+            "--progress".to_string(),
+            "--".to_string(),
+            url,
+            target.clone(),
+        ];
+        let display = format!("git {}", display_git_args(&args));
+        self.echo_console_command(&display);
         self.set_working(true, Some("Cloning repository\u{2026}".into()), cx);
-        let cmd = format!(
-            "git clone --progress -- {} {}",
-            git::quote_cmd(&url),
-            git::quote_cmd(&target)
-        );
-        self.start_console(cmd, Some(format!("Cloned into {target}")), cx);
-        if self.console.running {
-            self.console_open_after = Some(target);
-        } else {
-            self.set_working(false, None, cx);
-        }
+        let (rx, pid) = console::spawn_git(&args, &self.console.work_dir, self.console.stdin.clone());
+        self.attach_console(rx, pid, Some(format!("Cloned into {target}")), cx);
+        self.console_open_after = Some(target);
         cx.notify();
     }
 
@@ -1428,23 +1550,41 @@ impl EchoApp {
         let Some(stash) = self.sel_stash.and_then(|i| self.stashes.get(i)).cloned() else {
             return;
         };
+        // Actions are keyed by the stash commit hash: `stash@{N}` is a moving
+        // label and can point at a different entry after any stash changes.
+        let key = if stash.hash.is_empty() {
+            stash.selector.clone()
+        } else {
+            stash.hash.clone()
+        };
         let menu = Menu::new(x, y)
-            .item("Apply stash", MenuAction::StashApply(stash.selector.clone()))
-            .item("Pop stash", MenuAction::StashPop(stash.selector.clone()))
-            .item("Drop stash\u{2026}", MenuAction::StashDrop(stash.selector.clone()))
+            .item("Apply stash", MenuAction::StashApply(key.clone()))
+            .item("Pop stash", MenuAction::StashPop(key.clone()))
+            .item("Drop stash\u{2026}", MenuAction::StashDrop(key))
             .separator()
             .item("Copy stash name", MenuAction::CopyText(stash.selector));
-        self.menu = Some(menu);
+        self.open_menu(menu);
         cx.notify();
     }
 
-    pub fn confirm_drop_stash(&mut self, selector: String, cx: &mut Context<Self>) {
+    /// Find the current `stash@{N}` selector for a stash commit hash, falling
+    /// back to the hash itself when the entry is no longer in the list.
+    pub(crate) fn stash_selector(&self, key: &str) -> String {
+        self.stashes
+            .iter()
+            .find(|s| s.hash == key)
+            .map(|s| s.selector.clone())
+            .unwrap_or_else(|| key.to_string())
+    }
+
+    pub fn confirm_drop_stash(&mut self, key: String, cx: &mut Context<Self>) {
+        let selector = self.stash_selector(&key);
         self.confirm(
             "Drop stash",
             &format!("Drop \"{selector}\"? This cannot be undone."),
             "Drop",
             true,
-            Pending::DropStash(selector),
+            Pending::DropStash(key),
             cx,
         );
     }
@@ -1453,13 +1593,46 @@ impl EchoApp {
         if self.repo.is_none() || self.busy {
             return;
         }
+        if self.console.running {
+            self.toast("A console command is already running", true, cx);
+            return;
+        }
         self.tab = 2;
         self.focus = Focus::Console;
-        self.set_working(true, Some("Running\u{2026}".into()), cx);
         self.start_console(cmd, ok_text, cx);
     }
 
+    /// Run a `git` command directly (without `cmd.exe`) and stream it into the
+    /// console. Used for commands that embed user data such as remotes and
+    /// branch names, so shell quoting and `%VAR%` expansion cannot alter them.
+    pub fn run_console_git(&mut self, args: Vec<String>, ok_text: Option<String>, cx: &mut Context<Self>) {
+        if self.repo.is_none() || self.busy {
+            return;
+        }
+        if self.console.running {
+            self.toast("A console command is already running", true, cx);
+            return;
+        }
+        self.tab = 2;
+        self.focus = Focus::Console;
+        let display = format!("git {}", display_git_args(&args));
+        self.echo_console_command(&display);
+        self.set_working(true, Some("Running\u{2026}".into()), cx);
+        let (rx, pid) = console::spawn_git(&args, &self.console.work_dir, self.console.stdin.clone());
+        self.attach_console(rx, pid, ok_text, cx);
+    }
+
     pub fn start_console(&mut self, cmd: String, ok_text: Option<String>, cx: &mut Context<Self>) {
+        self.start_console_impl(cmd, ok_text, None, cx);
+    }
+
+    fn start_console_impl(
+        &mut self,
+        cmd: String,
+        ok_text: Option<String>,
+        busy_text: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
         let cmd = cmd.trim().to_string();
         if cmd.is_empty() {
             return;
@@ -1480,7 +1653,7 @@ impl EchoApp {
             cx.notify();
             return;
         }
-        if let Some(rest) = cmd.strip_prefix("cd ").or_else(|| cmd.strip_prefix("CD ")) {
+        if let Some(rest) = cd_argument(&cmd) {
             let dir = rest.trim().trim_matches('"');
             let base = if std::path::Path::new(dir).is_absolute() {
                 std::path::PathBuf::from(dir)
@@ -1500,13 +1673,42 @@ impl EchoApp {
             return;
         }
 
-        self.console.add_history(&cmd);
+        // A manual command must not overlap a Git action started from the UI.
+        if self.busy {
+            self.console.write_line(
+                "Another Git operation is running \u{2014} wait for it to finish.",
+                c_yellow(),
+            );
+            cx.notify();
+            return;
+        }
+
+        self.echo_console_command(&cmd);
+        self.set_working(
+            true,
+            Some(busy_text.unwrap_or("Running\u{2026}").to_string()),
+            cx,
+        );
+        let (rx, pid) = console::spawn_command(&cmd, &self.console.work_dir, self.console.stdin.clone());
+        self.attach_console(rx, pid, ok_text, cx);
+    }
+
+    fn echo_console_command(&mut self, cmd: &str) {
+        let shown = console::redact_command(cmd);
+        self.console.add_history(&shown);
         self.console.write("> ", c_accent());
-        self.console.write(&cmd, c_text());
+        self.console.write(&shown, c_text());
         self.console.new_line();
         self.console_scroll.scroll = f32::MAX;
+    }
 
-        let (rx, pid) = console::spawn_command(&cmd, &self.console.work_dir, self.console.stdin.clone());
+    fn attach_console(
+        &mut self,
+        rx: mpsc::Receiver<ConsoleEvent>,
+        pid: u32,
+        ok_text: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         self.console.running = true;
         self.console.pid = Some(pid);
         self.console_started = Some(Instant::now());
@@ -1594,9 +1796,9 @@ impl EchoApp {
                 self.set_working(false, None, cx);
             }
         } else if self.repo.is_some() {
-            // refresh_all clears the busy state when it finishes, so the
-            // loading indicator stays alive through the follow-up refresh.
-            self.refresh_all(false, cx);
+            // Keep the loading indicator alive through the follow-up refresh;
+            // refresh_after_action clears it when the new snapshot lands.
+            self.refresh_after_action(cx);
         } else {
             self.set_working(false, None, cx);
         }
@@ -1627,9 +1829,10 @@ impl EchoApp {
             self.toast("File does not exist on disk", true, cx);
             return;
         }
-        let _ = std::process::Command::new("cmd")
-            .args(["/c", "start", "", &full.to_string_lossy()])
-            .spawn();
+        // Ask the shell to open the file with its default application. Going
+        // through `cmd /c start` would let `&`, `%` and `^` in the file name
+        // be interpreted as shell syntax.
+        let _ = std::process::Command::new("explorer.exe").arg(&full).spawn();
     }
 
     pub fn reveal(&mut self, path: &str, cx: &mut Context<Self>) {
@@ -1733,7 +1936,8 @@ impl EchoApp {
             Some(Pending::StashSave) => {
                 self.do_stash_save(&prompt_text, cx);
             }
-            Some(Pending::DropStash(selector)) => {
+            Some(Pending::DropStash(key)) => {
+                let selector = self.stash_selector(&key);
                 self.run_git_action(
                     format!("stash drop {}", git::quote(&selector)),
                     Some("Stash dropped".into()),
@@ -1744,17 +1948,22 @@ impl EchoApp {
                 self.do_discard(item, cx);
             }
             Some(Pending::KeepDeleted(path)) => {
+                if self.busy || self.console.running {
+                    return;
+                }
                 let git = self.ensure_git();
                 let p = path.clone();
+                self.set_working(true, Some("Removing\u{2026}".into()), cx);
                 cx.spawn(async move |this, cx| {
                     let r = cx.background_executor().spawn(async move { git.remove_path(&p) }).await;
                     let _ = this.update(cx, |this, cx| {
                         if !r.ok() {
                             this.show_error("Could not delete", "git rm failed.", Some(r.text()), cx);
+                            this.set_working(false, None, cx);
                         } else {
                             this.toast(format!("Conflict resolved: {path}"), false, cx);
+                            this.refresh_after_action(cx);
                         }
-                        this.refresh_all(false, cx);
                     });
                 })
                 .detach();
@@ -1891,7 +2100,9 @@ impl EchoApp {
                 return true;
             }
             "f5" => {
-                self.refresh_all(true, cx);
+                if self.repo.is_some() && !self.busy && !self.console.running {
+                    self.refresh_all(true, cx);
+                }
                 return true;
             }
             _ => {}
@@ -2142,7 +2353,7 @@ impl EchoApp {
             .item("Reveal in Explorer", MenuAction::RevealPath(path.clone()))
             .item("Copy path", MenuAction::CopyPath(path));
         menu.width = 230.0;
-        self.menu = Some(menu);
+        self.open_menu(menu);
         cx.notify();
     }
 
@@ -2157,7 +2368,7 @@ impl EchoApp {
                 "Show details in console",
                 MenuAction::ShowInConsole(format!("git show --stat {}", c.hash)),
             );
-        self.menu = Some(menu);
+        self.open_menu(menu);
         cx.notify();
     }
 

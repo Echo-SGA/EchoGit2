@@ -10,8 +10,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::conflict::{self, ConflictDoc, EncodingKind, LineKind};
 use crate::branches::{self, BranchSort};
-use crate::app::{clone_folder_name, doc_line_width, DocView};
-use crate::console::{Console, OUTPUT_CAP};
+use crate::app::{cd_argument, clone_folder_name, doc_line_width, DocView};
+use crate::console::{redact_command, Console, OUTPUT_CAP};
 use crate::diff::{self, DiffKind};
 use crate::git::{self, BranchInfo, ChangeItem, GitClient, RepoStatus};
 use crate::help::{self, Style, Visual};
@@ -218,6 +218,53 @@ fn console_preserves_quoted_arguments() {
         Some(0),
         "quoted HEAD must reach git without the quote characters"
     );
+}
+
+#[test]
+fn console_spawn_git_runs_without_shell() {
+    let repo = TempRepo::new("console-git-direct");
+    init_repo(&repo);
+    let stdin = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let args = vec!["status".to_string(), "--porcelain".to_string()];
+    let (rx, _pid) = crate::console::spawn_git(
+        &args,
+        &repo.dir.to_string_lossy(),
+        stdin,
+    );
+    let mut code = None;
+    loop {
+        match rx.recv_timeout(std::time::Duration::from_secs(10)) {
+            Ok(crate::console::ConsoleEvent::Finished(c)) => {
+                code = Some(c);
+                break;
+            }
+            Ok(crate::console::ConsoleEvent::Failed(err)) => panic!("spawn failed: {err}"),
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    assert_eq!(code, Some(0), "direct git status should succeed");
+}
+
+#[test]
+fn console_redacts_embedded_credentials() {
+    assert_eq!(
+        redact_command("git clone https://user:secret@host/repo.git"),
+        "git clone https://user:***@host/repo.git"
+    );
+    assert_eq!(
+        redact_command("git clone https://ghp_token@host/repo.git"),
+        "git clone https://***@host/repo.git"
+    );
+    assert_eq!(
+        redact_command("git clone git@host:user/repo.git"),
+        "git clone git@host:user/repo.git"
+    );
+    assert_eq!(
+        redact_command("echo https://host/a@b/c"),
+        "echo https://host/a@b/c"
+    );
+    assert_eq!(redact_command("cd /tmp && echo hi"), "cd /tmp && echo hi");
 }
 
 #[test]
@@ -811,18 +858,20 @@ fn parse_branches_accepts_crlf_output() {
 // ---------------------------------------------------------------- stashes / clone
 
 #[test]
-fn parse_stashes_reads_selector_subject_and_age() {
+fn parse_stashes_reads_hash_selector_subject_and_age() {
     let out = concat!(
-        "stash@{0}\0WIP on main: 1234 note\02 minutes ago\r\n",
-        "stash@{1}\0On feature: keep this\0yesterday\n",
+        "aaaa1111\0stash@{0}\0WIP on main: 1234 note\02 minutes ago\r\n",
+        "bbbb2222\0stash@{1}\0On feature: keep this\0yesterday\n",
         "\n",
-        "\0no selector\0ignored\n",
+        "\0\0no selector\0ignored\n",
     );
     let list = git::parse_stashes(out);
     assert_eq!(list.len(), 2);
+    assert_eq!(list[0].hash, "aaaa1111");
     assert_eq!(list[0].selector, "stash@{0}");
     assert_eq!(list[0].subject, "WIP on main: 1234 note");
     assert_eq!(list[0].when, "2 minutes ago");
+    assert_eq!(list[1].hash, "bbbb2222");
     assert_eq!(list[1].selector, "stash@{1}");
     assert_eq!(list[1].subject, "On feature: keep this");
     assert_eq!(list[1].when, "yesterday");
@@ -843,6 +892,7 @@ fn git_stash_list_and_pop_roundtrip() {
     let list = git.get_stashes();
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].selector, "stash@{0}");
+    assert!(!list[0].hash.is_empty(), "stash hash is recorded");
     assert!(list[0].subject.starts_with("On "));
     assert!(list[0].subject.ends_with("work in progress"));
     assert!(!list[0].when.is_empty());
@@ -865,6 +915,29 @@ fn clone_folder_name_handles_url_shapes() {
     assert_eq!(clone_folder_name("https://host/user/re<po>"), "re-po-");
     assert_eq!(clone_folder_name("   "), "repository");
     assert_eq!(clone_folder_name(""), "repository");
+}
+
+#[test]
+fn clone_folder_name_avoids_reserved_windows_names() {
+    assert_eq!(clone_folder_name("https://host/u/CON.git"), "CON-repo");
+    assert_eq!(clone_folder_name("https://host/u/nul"), "nul-repo");
+    assert_eq!(clone_folder_name("https://host/u/COM1"), "COM1-repo");
+    assert_eq!(clone_folder_name("https://host/u/LPT9.git"), "LPT9-repo");
+    assert_eq!(clone_folder_name("https://host/u/CON.tar.gz"), "CON.tar.gz-repo");
+    assert_eq!(clone_folder_name("https://host/u/COM0"), "COM0");
+    assert_eq!(clone_folder_name("https://host/u/CONSOLE"), "CONSOLE");
+    let long = format!("https://host/u/{}", "a".repeat(200));
+    assert_eq!(clone_folder_name(&long).chars().count(), 80);
+}
+
+#[test]
+fn cd_prefix_recognises_common_forms() {
+    assert_eq!(cd_argument("cd .."), Some(" .."));
+    assert_eq!(cd_argument("cd.."), Some(".."));
+    assert_eq!(cd_argument("CD\\"), Some("\\"));
+    assert_eq!(cd_argument("cd /tmp"), Some(" /tmp"));
+    assert_eq!(cd_argument("cdrom"), None);
+    assert_eq!(cd_argument("cd"), None);
 }
 
 #[test]

@@ -5,6 +5,36 @@ All notable changes to EchoGit2 are documented here. Versions follow
 
 ## [Unreleased]
 
+### Fixed
+
+- Background/focus refreshes no longer clear the busy indicator of a commit,
+  push or other Git action that is still running, so UI actions cannot start a
+  second Git process on top of the first. F5 now respects the busy state and an
+  active Console command.
+- Console commands now share the same busy state as UI actions: a command typed
+  while a Git action runs is refused instead of colliding with it, and clicking
+  Push/Pull/Fetch while a Console command runs shows a message instead of
+  leaving the window stuck as busy.
+- Refreshes are sequenced; a slow, older snapshot can no longer overwrite newer
+  status, branch or stash data.
+- `git status` failures (for example a transient `index.lock`) are no longer
+  shown as a clean working tree.
+- Pull, push, fetch, clone and quick Console commands now run `git` directly
+  instead of through `cmd.exe`, so `%VAR%`-like text in remotes or branch names
+  is passed through unchanged.
+- Opening a changed file or the conflict resolver's external editor no longer
+  goes through `cmd /c start`, which broke file names containing `&`, `%` or `^`.
+- Long popup menus (branch dropdown, conflict jump list) are capped to the
+  window height and can be scrolled instead of running off-screen.
+- Stash actions and selection now use the stash commit hash, so a renumbered
+  `stash@{N}` can no longer apply or drop the wrong stash.
+- Clone URLs with embedded credentials are masked in the Console echo and
+  history.
+- Suggested clone folder names avoid reserved Windows device names and are
+  capped in length.
+- The `CHANGES · N` counter now matches the number of rows in the list.
+- `cd` variants such as `cd..` and `cd\` now update the Console working folder.
+
 ## [1.6.1] - 2026-12-06
 
 ### Fixed

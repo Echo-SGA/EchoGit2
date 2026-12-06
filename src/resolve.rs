@@ -53,6 +53,7 @@ pub struct ResolverView {
     stage_after: bool,
     menu: Option<Vec<(String, RAction)>>,
     menu_at: (f32, f32),
+    menu_scroll: f32,
     modal: Option<(String, String, String, bool, ModalKind)>,
     in_rebase: bool,
     caret_drag: bool,
@@ -92,6 +93,7 @@ impl ResolverView {
             stage_after: true,
             menu: None,
             menu_at: (0.0, 0.0),
+            menu_scroll: 0.0,
             modal: None,
             in_rebase,
             caret_drag: false,
@@ -559,9 +561,10 @@ impl Render for ResolverView {
                             ("Open the file in an external editor".into(), RAction::OpenExternal),
                             ("Reveal the file in Explorer".into(), RAction::Reveal),
                         ]);
+                        this.menu_scroll = 0.0;
                         let (vw, vh) = viewport_size(window);
                         let menu_w = 300.0;
-                        let menu_h = 10.0 + 6.0 * 22.0;
+                        let menu_h: f32 = 142.0_f32.min((vh - 16.0).max(40.0));
                         let x = (bulk_x + bulk_w - menu_w)
                             .clamp(8.0, (vw - menu_w - 8.0).max(8.0));
                         let y = 108.0f32.clamp(8.0, (vh - menu_h - 8.0).max(8.0));
@@ -583,9 +586,10 @@ impl Render for ResolverView {
                         }
                         let count = items.len().max(1);
                         this.menu = Some(items);
+                        this.menu_scroll = 0.0;
                         let (vw, vh) = viewport_size(window);
                         let menu_w = 300.0;
-                        let menu_h = 10.0 + count as f32 * 22.0;
+                        let menu_h = (10.0 + count as f32 * 22.0).min((vh - 16.0).max(40.0));
                         let x = (jump_x + jump_w - menu_w)
                             .clamp(8.0, (vw - menu_w - 8.0).max(8.0));
                         let y = 108.0f32.clamp(8.0, (vh - menu_h - 8.0).max(8.0));
@@ -893,20 +897,24 @@ impl Render for ResolverView {
         // menus
         if let Some(items) = self.menu.clone() {
             let (mx, my) = self.menu_at;
-            let mut box_el = div()
+            let (vw, vh) = viewport_size(window);
+            let content_h = 10.0 + items.len() as f32 * 22.0;
+            let view_h = content_h.min((vh - 16.0).max(40.0));
+            let max_scroll = (content_h - view_h).max(0.0);
+            let scroll = self.menu_scroll.clamp(0.0, max_scroll);
+            self.menu_scroll = scroll;
+            let mx = mx.clamp(8.0, (vw - 300.0 - 8.0).max(8.0));
+            let my = my.clamp(8.0, (vh - view_h - 8.0).max(8.0));
+            let mut inner = div()
                 .absolute()
-                .left(px(mx))
-                .top(px(my))
-                .w(px(300.0))
-                .rounded(px(6.0))
-                .bg(rgb(c_surface2()))
-                .border_1()
-                .border_color(rgb(c_border()))
+                .left(px(0.0))
+                .top(px(-scroll))
+                .w_full()
                 .py(px(5.0))
                 .px(px(3.0));
             for (mi, (label, action)) in items.into_iter().enumerate() {
                 let action = action.clone();
-                box_el = box_el.child(
+                inner = inner.child(
                     div()
                         .id(("rmenu-item", mi))
                         .h(px(22.0))
@@ -937,8 +945,8 @@ impl Render for ResolverView {
                                     ));
                                 }
                                 RAction::OpenExternal => {
-                                    let _ = std::process::Command::new("cmd")
-                                        .args(["/c", "start", "", &this.doc.path_full.to_string_lossy()])
+                                    let _ = std::process::Command::new("explorer.exe")
+                                        .arg(&this.doc.path_full)
                                         .spawn();
                                 }
                                 RAction::Reveal => {
@@ -953,6 +961,25 @@ impl Render for ResolverView {
                         .child(label),
                 );
             }
+            let box_el = div()
+                .absolute()
+                .left(px(mx))
+                .top(px(my))
+                .w(px(300.0))
+                .h(px(view_h))
+                .relative()
+                .overflow_hidden()
+                .rounded(px(6.0))
+                .bg(rgb(c_surface2()))
+                .border_1()
+                .border_color(rgb(c_border()))
+                .on_scroll_wheel(cx.listener(move |this, ev: &ScrollWheelEvent, _, cx| {
+                    let dy = f32::from(ev.delta.pixel_delta(px(22.0)).y);
+                    this.menu_scroll = (this.menu_scroll - dy).clamp(0.0, max_scroll);
+                    cx.stop_propagation();
+                    cx.notify();
+                }))
+                .child(inner);
             root = root.child(
                 div()
                     .absolute()

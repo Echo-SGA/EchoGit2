@@ -81,6 +81,9 @@ pub struct RepoStatus {
     pub ahead: i32,
     pub behind: i32,
     pub detached: bool,
+    /// `git status` failed; the rest of the fields are empty rather than a
+    /// real "clean working tree" result.
+    pub failed: bool,
     pub items: Vec<ChangeItem>,
 }
 
@@ -123,6 +126,9 @@ pub struct BranchInfo {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StashInfo {
+    /// Stable identity of the stash commit (`%H`), used for actions so a
+    /// renumbered `stash@{N}` cannot target the wrong entry.
+    pub hash: String,
     pub selector: String,
     pub subject: String,
     pub when: String,
@@ -398,6 +404,7 @@ impl GitClient {
         let r = self.run("status --porcelain=v2 -z --untracked-files=all --branch");
         if !r.ok() {
             st.branch = "?".into();
+            st.failed = true;
             return st;
         }
         let mut parts = r.out.split('\0');
@@ -543,7 +550,7 @@ impl GitClient {
     }
 
     pub fn get_stashes(&self) -> Vec<StashInfo> {
-        let r = self.run("stash list --format=%gd%x00%gs%x00%cr");
+        let r = self.run("stash list --format=%H%x00%gd%x00%gs%x00%cr");
         if !r.ok() {
             return Vec::new();
         }
@@ -759,7 +766,8 @@ pub fn parse_stashes(output: &str) -> Vec<StashInfo> {
         if line.trim().is_empty() {
             continue;
         }
-        let mut fields = line.splitn(3, '\0');
+        let mut fields = line.splitn(4, '\0');
+        let hash = fields.next().unwrap_or("").trim();
         let selector = fields.next().unwrap_or("").trim();
         let subject = fields.next().unwrap_or("").trim();
         let when = fields.next().unwrap_or("").trim();
@@ -767,6 +775,7 @@ pub fn parse_stashes(output: &str) -> Vec<StashInfo> {
             continue;
         }
         list.push(StashInfo {
+            hash: hash.to_string(),
             selector: selector.to_string(),
             subject: subject.to_string(),
             when: when.to_string(),
