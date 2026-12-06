@@ -5,6 +5,8 @@ All notable changes to EchoGit2 are documented here. Versions follow
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-07
+
 ### Added
 
 - ECHO-MOD protection: when the team's ECHO-MOD repository is open (by its
@@ -339,6 +341,7 @@ self-contained executable.
 - Welcome screen with recent repositories and drag-and-drop.
 - Window size, splitter position and last repository persistence.
 
+[1.7.0]: https://github.com/Echo-SGA/EchoGit2/compare/v1.6.1...v1.7.0
 [1.6.1]: https://github.com/Echo-SGA/EchoGit2/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/Echo-SGA/EchoGit2/compare/v1.5.4...v1.6.0
 [1.5.4]: https://github.com/Echo-SGA/EchoGit2/compare/v1.5.3...v1.5.4
