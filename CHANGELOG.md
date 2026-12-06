@@ -5,6 +5,8 @@ All notable changes to EchoGit2 are documented here. Versions follow
 
 ## [Unreleased]
 
+## [1.6.1] - 2026-12-06
+
 ### Fixed
 
 - Commands run in the Console now keep quoted arguments intact. Previously the
@@ -268,6 +270,7 @@ self-contained executable.
 - Welcome screen with recent repositories and drag-and-drop.
 - Window size, splitter position and last repository persistence.
 
+[1.6.1]: https://github.com/Echo-SGA/EchoGit2/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/Echo-SGA/EchoGit2/compare/v1.5.4...v1.6.0
 [1.5.4]: https://github.com/Echo-SGA/EchoGit2/compare/v1.5.3...v1.5.4
 [1.5.3]: https://github.com/Echo-SGA/EchoGit2/compare/v1.5.2...v1.5.3
