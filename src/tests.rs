@@ -187,6 +187,40 @@ fn console_backspace_and_stderr_base_color() {
 }
 
 #[test]
+fn console_preserves_quoted_arguments() {
+    let repo = TempRepo::new("console-quotes");
+    init_repo(&repo);
+    let git = repo.git();
+    repo.write("a.txt", "a\n");
+    assert!(git.stage("a.txt").ok());
+    assert!(git.run_args(&["commit", "-m", "base"]).ok());
+
+    let stdin = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let (rx, _pid) = crate::console::spawn_command(
+        "git rev-parse --verify \"HEAD\"",
+        &repo.dir.to_string_lossy(),
+        stdin,
+    );
+    let mut code = None;
+    loop {
+        match rx.recv_timeout(std::time::Duration::from_secs(10)) {
+            Ok(crate::console::ConsoleEvent::Finished(c)) => {
+                code = Some(c);
+                break;
+            }
+            Ok(crate::console::ConsoleEvent::Failed(err)) => panic!("spawn failed: {err}"),
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    assert_eq!(
+        code,
+        Some(0),
+        "quoted HEAD must reach git without the quote characters"
+    );
+}
+
+#[test]
 fn cached_console_and_diff_colors_follow_theme_changes() {
     let old = theme::Palette::DEFAULT;
     let new = theme::Palette::FREEZING_WHITE;

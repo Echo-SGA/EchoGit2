@@ -359,11 +359,21 @@ pub enum ConsoleEvent {
 pub fn spawn_command(cmd: &str, work_dir: &str, stdin: Arc<Mutex<Option<ChildStdin>>>) -> (mpsc::Receiver<ConsoleEvent>, u32) {
     let (tx, rx) = mpsc::channel();
     let mut command = Command::new("cmd.exe");
-    command
-        .arg("/d")
-        .arg("/s")
-        .arg("/c")
-        .arg(format!("chcp 65001>nul & {cmd}"));
+    command.arg("/d").arg("/s").arg("/c");
+    // Pass the whole command line as one raw argument. Letting Command build
+    // the Windows command line would escape embedded quotes as \" which
+    // cmd.exe does not understand; quoted arguments such as a branch name
+    // would then reach git with the quote characters still attached.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.raw_arg(format!("\"chcp 65001>nul & {cmd}\""));
+        command.creation_flags(0x0800_0000);
+    }
+    #[cfg(not(windows))]
+    {
+        command.arg(format!("chcp 65001>nul & {cmd}"));
+    }
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -375,11 +385,6 @@ pub fn spawn_command(cmd: &str, work_dir: &str, stdin: Arc<Mutex<Option<ChildStd
         .env("TERM", "dumb");
     if !work_dir.is_empty() {
         command.current_dir(work_dir);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
     }
     let mut child = match command.spawn() {
         Ok(c) => c,
