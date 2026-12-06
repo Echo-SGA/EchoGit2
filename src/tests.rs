@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::conflict::{self, ConflictDoc, EncodingKind, LineKind};
+use crate::conflict::{self, Choice, ConflictDoc, EncodingKind, LineKind};
 use crate::branches::{self, BranchSort};
 use crate::app::{cd_argument, clone_folder_name, doc_line_width, ChangeRow, DocView};
 use crate::console::{redact_command, Console, OUTPUT_CAP};
@@ -1352,4 +1352,105 @@ fn change_row_uid_distinguishes_staged_and_unstaged_rows() {
         ChangeRow::Header("Unstaged".into()).uid(),
         ChangeRow::Header("Staged".into()).uid()
     );
+}
+
+// ---------------------------------------------------------------- end to end
+
+/// Builds a real repository that exercises the paths the app uses: branches,
+/// a merge conflict in a UTF-8 BOM file, stash, a partially staged file,
+/// untracked text/binary files and history.
+#[test]
+fn end_to_end_repository_scenarios() {
+    let repo = TempRepo::new("e2e");
+    let main = init_repo(&repo);
+    let git = repo.git();
+    let root = repo.dir.to_string_lossy().to_string();
+
+    let bom = |middle: &str| {
+        format!("\u{feff}строка 1\r\n{middle}\r\nстрока 3\r\n").into_bytes()
+    };
+
+    std::fs::write(repo.path("bom.txt"), bom("main line")).unwrap();
+    repo.write("readme.txt", "base\n");
+    assert!(git.stage("bom.txt").ok());
+    assert!(git.stage("readme.txt").ok());
+    assert!(git.run_args(&["commit", "-m", "base"]).ok());
+
+    // Two branches change the same line.
+    assert!(git.run_args(&["checkout", "-b", "feature"]).ok());
+    std::fs::write(repo.path("bom.txt"), bom("feature line")).unwrap();
+    assert!(git.stage("bom.txt").ok());
+    assert!(git.run_args(&["commit", "-m", "feature"]).ok());
+
+    assert!(git.run_args(&["checkout", &main]).ok());
+    std::fs::write(repo.path("bom.txt"), bom("main changed")).unwrap();
+    assert!(git.stage("bom.txt").ok());
+    assert!(git.run_args(&["commit", "-m", "main change"]).ok());
+
+    // A real merge conflict, as the app would see it.
+    let merge = git.run_args(&["merge", "feature"]);
+    assert!(!merge.ok(), "merge should conflict: {}", merge.text());
+    let status = git.get_status();
+    assert!(find(&status, "bom.txt").conflicted());
+    assert_eq!(status.conflicted_count(), 1);
+
+    // The resolver must keep the BOM and write the incoming side.
+    let mut doc = ConflictDoc::default();
+    assert!(doc.load(&git, &root, "bom.txt"));
+    assert_eq!(doc.encoding_kind(), EncodingKind::Utf8Bom);
+    doc.accept_all(Choice::Incoming);
+    doc.save().expect("save resolved conflict");
+    let resolved = std::fs::read(repo.path("bom.txt")).unwrap();
+    assert!(resolved.starts_with(&[0xEF, 0xBB, 0xBF]));
+    let resolved_text = String::from_utf8(resolved[3..].to_vec()).unwrap();
+    assert!(resolved_text.contains("feature line"), "{resolved_text:?}");
+    assert!(!resolved_text.contains("<<<<<<<"), "{resolved_text:?}");
+
+    assert!(git.stage("bom.txt").ok());
+    assert!(git.run_args(&["commit", "-m", "merge feature"]).ok());
+
+    // History and branches.
+    let log = git.get_log(20);
+    assert!(log.len() >= 3, "log: {log:?}");
+    assert!(log.iter().any(|c| c.subject.contains("merge feature")));
+    let branches = git.get_branches();
+    assert!(branches.iter().any(|b| b == "feature"), "{branches:?}");
+    assert!(branches.iter().any(|b| b == &main), "{branches:?}");
+    let details = git.get_branch_details(&main);
+    assert!(details.iter().any(|b| b.is_current && b.name == main));
+
+    // Stash round-trip.
+    repo.write("readme.txt", "stashed change\n");
+    let stash = git.run_args(&["stash", "push", "-m", "smoke stash"]);
+    assert!(stash.ok(), "{}", stash.text());
+    let stashes = git.get_stashes();
+    assert_eq!(stashes.len(), 1, "stashes: {stashes:?}");
+    assert!(stashes[0].subject.contains("smoke stash"));
+    assert!(git.run_args(&["stash", "pop"]).ok());
+
+    // A file with both staged and unstaged changes.
+    repo.write("readme.txt", "staged line\n");
+    assert!(git.stage("readme.txt").ok());
+    repo.write("readme.txt", "unstaged line\n");
+    let status = git.get_status();
+    let partial = find(&status, "readme.txt");
+    assert!(partial.staged() && partial.unstaged(), "{partial:?}");
+    assert!(!git.diff_cached("readme.txt").trim().is_empty());
+    assert!(!git.diff_worktree("readme.txt").trim().is_empty());
+
+    // Untracked text and binary files.
+    repo.write("new.txt", "hello\n");
+    assert!(git.diff_untracked("new.txt").contains("+hello"));
+    std::fs::write(repo.path("blob.bin"), [0xFF, 0xFE, 0x00, 0x01]).unwrap();
+    let binary = git.diff_untracked("blob.bin").to_lowercase();
+    assert!(
+        binary.contains("binary") || binary.contains("large"),
+        "unexpected binary diff: {binary}"
+    );
+
+    // Repository root detection, as used when opening the folder.
+    let found = Path::new(&git::resolve_root(&root).expect("resolve_root"))
+        .canonicalize()
+        .unwrap();
+    assert_eq!(found, repo.dir.canonicalize().unwrap());
 }
