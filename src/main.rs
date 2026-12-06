@@ -8,6 +8,7 @@ mod diff;
 mod git;
 mod help;
 mod panels;
+mod policy;
 mod preferences;
 mod resolve;
 mod settings;

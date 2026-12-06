@@ -692,6 +692,16 @@ impl GitClient {
         r.out.trim().to_string()
     }
 
+    /// URL of `origin`, or an empty string when the repository has no remote.
+    pub fn remote_url(&self) -> String {
+        let r = self.run_args(&["remote", "get-url", "origin"]);
+        if r.ok() {
+            r.out.trim().to_string()
+        } else {
+            String::new()
+        }
+    }
+
     pub fn discard(&self, item: &ChangeItem) -> GitResult {
         if item.untracked() {
             let full = Path::new(&self.repo_path).join(&item.path);

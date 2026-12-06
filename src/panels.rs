@@ -24,6 +24,7 @@ impl EchoApp {
         let w = f32::from(self.window_size.width);
         let busy = self.busy;
         let has_repo = self.repo.is_some();
+        let push_blocked = self.protected_main_blocked();
         let repo_name = self
             .repo
             .as_deref()
@@ -144,7 +145,7 @@ impl EchoApp {
                     args.push("--progress".to_string());
                     this.run_console_git(args, Some("Push complete".into()), cx);
                 }))
-                .child(button("btn-push", "Push", BtnKind::Ghost, false, has_repo && !busy, Some(30.0)).w(px(62.0))),
+                .child(button("btn-push", "Push", BtnKind::Ghost, false, has_repo && !busy && !push_blocked, Some(30.0)).w(px(62.0))),
         );
         right -= 6.0;
         right -= 58.0;
@@ -519,7 +520,7 @@ impl EchoApp {
 
     fn commit_area(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Div {
         let width = self.split.max(320.0);
-        let enabled = self.repo.is_some() && !self.busy;
+        let enabled = self.repo.is_some() && !self.busy && !self.protected_main_blocked();
         let focused = self.focus == Focus::Commit;
         let edit = edit_line(
             &self.commit_edit,
@@ -1902,6 +1903,7 @@ impl EchoApp {
             }))
             .child(edit);
 
+        let protected_main = self.protected_main_blocked();
         let mut quick = div()
             .absolute()
             .left(px(pad))
@@ -1920,6 +1922,7 @@ impl EchoApp {
         .enumerate()
         {
             let cmd = cmd.to_string();
+            let enabled = !running && !(protected_main && label == "push");
             quick = quick.child(
                 div()
                     .on_mouse_up(MouseButton::Left, cx.listener(move |this, _, _, cx| {
@@ -1927,7 +1930,7 @@ impl EchoApp {
                             this.start_console(cmd.clone(), None, cx);
                         }
                     }))
-                    .child(button(("btn-quick", qi), label, BtnKind::Subtle, true, !running, Some(24.0))),
+                    .child(button(("btn-quick", qi), label, BtnKind::Subtle, true, enabled, Some(24.0))),
             );
         }
         if w > 760.0 {

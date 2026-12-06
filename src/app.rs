@@ -12,6 +12,7 @@ use crate::conflict::{self, Choice, ConflictDoc, DocMode};
 use crate::console::{self, Console, ConsoleEvent};
 use crate::diff;
 use crate::git::{self, ChangeItem, CommitInfo, GitClient, RepoStatus, StashInfo};
+use crate::policy;
 use crate::settings::{self, Settings};
 use crate::theme::*;
 use crate::ui::*;
@@ -504,6 +505,8 @@ pub struct EchoApp {
     pub bar_hot: Option<u8>,
     pub bar_drag: Option<(u8, f32)>,
     pub quit: bool,
+    /// Root of the open repository when it is the team's ECHO-MOD repository.
+    pub protected_root: Option<String>,
     pub last_title: String,
     /// Increments for every refresh; stale refreshes discard their results.
     pub refresh_seq: u64,
@@ -586,6 +589,7 @@ impl EchoApp {
             bar_hot: None,
             bar_drag: None,
             quit: false,
+            protected_root: None,
             last_title: String::new(),
             refresh_seq: 0,
         };
@@ -733,6 +737,13 @@ impl EchoApp {
     fn enter_repo(&mut self, root: String, cx: &mut Context<Self>) {
         self.repo = Some(root.clone());
         self.git = GitClient::new(root.clone());
+        let remote = self.git.remote_url();
+        self.protected_root = if policy::is_protected_repo(&root, &remote) {
+            Some(root.clone())
+        } else {
+            None
+        };
+        self.ensure_echo_mod_hooks(cx);
         settings::add_recent(&root);
         self.refresh_recent();
         self.console.work_dir = root.clone();
@@ -753,6 +764,43 @@ impl EchoApp {
         self.set_working(true, Some("Loading repository\u{2026}".into()), cx);
         self.refresh_after_action(cx);
         cx.notify();
+    }
+
+    /// Branch used by the ECHO-MOD safeguards. The rendered status is preferred
+    /// so drawing a button or menu never starts a Git process.
+    fn policy_branch(&self) -> Option<String> {
+        match &self.status {
+            Some(st) if !st.failed && !st.detached && !st.branch.is_empty() => {
+                Some(st.branch.clone())
+            }
+            _ => None,
+        }
+    }
+
+    /// `true` when `main` is checked out in the protected repository. Used for
+    /// the disabled state of the Push and Commit buttons; an unknown branch
+    /// fails closed so a control never starts a command the hooks would reject.
+    pub fn protected_main_blocked(&self) -> bool {
+        self.protected_root.is_some()
+            && self.policy_branch().map(|b| b == "main").unwrap_or(true)
+    }
+
+    /// Same check before actually starting a Git process. The branch is read
+    /// fresh so a Console `checkout` cannot leave a stale status behind.
+    fn protected_main_now(&self) -> bool {
+        self.protected_root.is_some() && self.git.current_branch() == "main"
+    }
+
+    /// Restore the tracked `.githooks` scripts and point this clone at them,
+    /// mirroring `SETUP_HOOKS.bat`. Only ever touches the protected repository.
+    fn ensure_echo_mod_hooks(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.protected_root.clone() else { return };
+        let setup = policy::ensure_hooks(&root);
+        if setup.failed {
+            self.toast("ECHO-MOD: hooks are missing and could not be restored", true, cx);
+        } else if setup.restored || setup.configured {
+            self.toast("ECHO-MOD: Git hooks enabled", false, cx);
+        }
     }
 
     pub fn init_repo(&mut self, path: &str, cx: &mut Context<Self>) {
@@ -1309,6 +1357,10 @@ impl EchoApp {
         if self.repo.is_none() || self.busy || self.console.running {
             return;
         }
+        if self.protected_main_now() {
+            self.toast(policy::COMMIT_BLOCK, true, cx);
+            return;
+        }
         let msg = self.commit_edit.text.trim().to_string();
         let amend = self.amend;
         if msg.is_empty() && !amend {
@@ -1640,12 +1692,32 @@ impl EchoApp {
             self.toast("A console command is already running", true, cx);
             return;
         }
+        if self.protected_root.is_some() {
+            let branch = self.git.current_branch();
+            let blocked = match args.first().map(|s| s.as_str()) {
+                Some("commit") if branch == "main" => Some(policy::COMMIT_BLOCK),
+                Some("push") if policy::push_reaches_main(&args[1..], &branch) => {
+                    Some(policy::PUSH_BLOCK)
+                }
+                _ => None,
+            };
+            if let Some(reason) = blocked {
+                self.toast(reason, true, cx);
+                return;
+            }
+        }
         self.tab = 2;
         self.focus = Focus::Console;
         let display = format!("git {}", display_git_args(&args));
         self.echo_console_command(&display);
         self.set_working(true, Some("Running\u{2026}".into()), cx);
-        let (rx, pid) = console::spawn_git(&args, &self.console.work_dir, self.console.stdin.clone());
+        // `git` must run in the open repository even if the Console was
+        // pointed at another folder with `cd`, like the rest of the UI.
+        let work_dir = self
+            .repo
+            .clone()
+            .unwrap_or_else(|| self.console.work_dir.clone());
+        let (rx, pid) = console::spawn_git(&args, &work_dir, self.console.stdin.clone());
         self.attach_console(rx, pid, ok_text, cx);
     }
 
@@ -1708,6 +1780,22 @@ impl EchoApp {
             );
             cx.notify();
             return;
+        }
+
+        // Mirror the repository's own pre-commit/pre-push hooks for typed
+        // commands. `git -C ...` is left to the hooks of the target repository.
+        if let Some(root) = self.protected_root.clone() {
+            if policy::path_is_inside(&self.console.work_dir, &root) {
+                let branch = self.git.current_branch();
+                if let Some(reason) = policy::blocked_command(&cmd, &branch) {
+                    self.console.add_history(&console::redact_command(&cmd));
+                    self.console.write_line(reason, c_red());
+                    self.console.scroll = f32::MAX;
+                    self.console.follow_tail = true;
+                    cx.notify();
+                    return;
+                }
+            }
         }
 
         self.echo_console_command(&cmd);

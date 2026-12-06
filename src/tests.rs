@@ -15,6 +15,7 @@ use crate::console::{redact_command, Console, OUTPUT_CAP};
 use crate::diff::{self, DiffKind};
 use crate::git::{self, BranchInfo, ChangeItem, GitClient, RepoStatus};
 use crate::help::{self, Style, Visual};
+use crate::policy;
 use crate::settings;
 use crate::suggest;
 use crate::theme;
@@ -1453,4 +1454,179 @@ fn end_to_end_repository_scenarios() {
         .canonicalize()
         .unwrap();
     assert_eq!(found, repo.dir.canonicalize().unwrap());
+}
+
+// ---------------------------------------------------------------- policy
+
+fn policy_args(list: &[&str]) -> Vec<String> {
+    list.iter().map(|s| s.to_string()).collect()
+}
+
+#[test]
+fn policy_recognizes_the_echo_mod_repository() {
+    let root = policy::ECHO_MOD_PATH;
+    assert!(policy::is_protected_path(root));
+    assert!(policy::is_protected_path(&root.replace('\\', "/").to_uppercase()));
+    assert!(policy::is_protected_path(&format!("{root}\\")));
+    assert!(!policy::is_protected_path(&format!("{root}-backup")));
+    assert!(!policy::is_protected_path(""));
+
+    assert!(policy::is_protected_remote("https://github.com/Echo-SGA/ECHO-MOD.git"));
+    assert!(policy::is_protected_remote("git@github.com:Echo-SGA/ECHO-MOD.git"));
+    assert!(!policy::is_protected_remote("https://github.com/Echo-SGA/other"));
+    assert!(!policy::is_protected_remote(
+        "https://github.com/Echo-SGA/ECHO-MOD-fork.git"
+    ));
+
+    // Other clones are covered through `origin` as well.
+    assert!(policy::is_protected_repo(
+        r"D:\clones\echo-mod",
+        "git@github.com:Echo-SGA/ECHO-MOD.git"
+    ));
+    assert!(!policy::is_protected_repo(
+        r"D:\clones\other",
+        "https://github.com/Echo-SGA/other"
+    ));
+}
+
+#[test]
+fn policy_path_contains_subdirectories_only() {
+    let root = policy::ECHO_MOD_PATH;
+    assert!(policy::path_is_inside(root, root));
+    assert!(policy::path_is_inside(&format!("{root}\\addons"), root));
+    assert!(policy::path_is_inside(&format!("{root}/Scripts/Game"), root));
+    assert!(!policy::path_is_inside(&format!("{root}-2"), root));
+    assert!(!policy::path_is_inside(r"C:\Users\mww", root));
+    assert!(!policy::path_is_inside("", root));
+}
+
+#[test]
+fn policy_push_detection_covers_refspecs_and_bare_push() {
+    // Arguments after the leading `push`.
+    let push = |line: &str, branch: &str| {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        policy::push_reaches_main(&policy_args(&parts), branch)
+    };
+
+    for line in [
+        "",
+        "origin",
+        "origin main",
+        "origin refs/heads/main",
+        "origin HEAD:main",
+        "origin HEAD:refs/heads/main",
+        "origin :main",
+        "origin +main:main",
+        "origin main:main",
+        "-u origin main",
+        "origin --delete main",
+        "--all",
+        "--mirror",
+    ] {
+        assert!(push(line, "main"), "should block on main: {line:?}");
+    }
+    for line in [
+        "origin feature",
+        "origin main:feature",
+        "origin --delete feature",
+        "--tags",
+    ] {
+        assert!(!push(line, "main"), "should allow on main: {line:?}");
+    }
+
+    // Explicitly pushing main is blocked from any branch.
+    assert!(push("origin main", "feature"));
+    assert!(push("origin HEAD:main", "feature"));
+    assert!(!push("", "feature"));
+    assert!(!push("origin", "feature"));
+    assert!(!push("origin HEAD", "feature"));
+}
+
+#[test]
+fn policy_splits_console_commands_like_a_shell() {
+    assert_eq!(
+        policy::shell_segments("git status && git push origin main"),
+        vec!["git status", "git push origin main"]
+    );
+    assert_eq!(
+        policy::shell_segments(r#"git commit -m "a && b" ; git push"#),
+        vec![r#"git commit -m "a && b""#, "git push"]
+    );
+    assert_eq!(
+        policy::shell_segments("git fetch\n git pull | cat"),
+        vec!["git fetch", "git pull", "cat"]
+    );
+    assert!(policy::shell_segments("   ").is_empty());
+}
+
+#[test]
+fn policy_blocks_only_main_commit_and_push() {
+    let block = |line: &str, branch: &str| policy::blocked_command(line, branch);
+
+    assert_eq!(
+        block("git commit -m work", "main"),
+        Some(policy::COMMIT_BLOCK)
+    );
+    // Globals must not hide the subcommand.
+    assert_eq!(
+        block("git -c core.hooksPath=/dev/null commit -m work", "main"),
+        Some(policy::COMMIT_BLOCK)
+    );
+    assert_eq!(
+        block("git status && git push origin main", "main"),
+        Some(policy::PUSH_BLOCK)
+    );
+    assert_eq!(
+        block("git push origin main", "feature"),
+        Some(policy::PUSH_BLOCK)
+    );
+    assert_eq!(block("git push --progress --no-verify", "feature"), None);
+    assert_eq!(block("git push origin feature", "main"), None);
+    assert_eq!(block("git commit -m work", "feature"), None);
+    assert_eq!(block("git status", "main"), None);
+    assert_eq!(block("git log --grep=commit", "main"), None);
+
+    // `-C` targets another repository; its own hooks decide.
+    assert_eq!(block(r#"git -C "C:\other" commit -m work"#, "main"), None);
+    assert_eq!(block(r#"git -C"C:\other" commit -m work"#, "main"), None);
+
+    // Full paths and upper-case program names are still recognised.
+    assert_eq!(
+        block(r#""C:\Program Files\Git\cmd\git.exe" push"#, "main"),
+        Some(policy::PUSH_BLOCK)
+    );
+    assert_eq!(
+        block("GIT.EXE push origin main", "feature"),
+        Some(policy::PUSH_BLOCK)
+    );
+}
+
+#[test]
+fn policy_restores_hooks_and_sets_hookspath() {
+    let repo = TempRepo::new("policy-hooks");
+    init_repo(&repo);
+    let git = repo.git();
+    std::fs::create_dir_all(repo.dir.join(".githooks")).unwrap();
+    repo.write(".githooks/pre-commit", "#!/bin/sh\nexit 0\n");
+    repo.write(".githooks/pre-push", "#!/bin/sh\nexit 0\n");
+    assert!(git.stage(".githooks/pre-commit").ok());
+    assert!(git.stage(".githooks/pre-push").ok());
+    assert!(git.run_args(&["commit", "-m", "hooks"]).ok());
+
+    std::fs::remove_file(repo.path(".githooks/pre-commit")).unwrap();
+    std::fs::remove_file(repo.path(".githooks/pre-push")).unwrap();
+    let _ = git.run_args(&["config", "--local", "--unset", "core.hooksPath"]);
+
+    let root = repo.dir.to_string_lossy().to_string();
+    let setup = policy::ensure_hooks(&root);
+    assert!(setup.restored, "{setup:?}");
+    assert!(setup.configured, "{setup:?}");
+    assert!(!setup.failed, "{setup:?}");
+    assert!(repo.path(".githooks/pre-commit").is_file());
+    assert!(repo.path(".githooks/pre-push").is_file());
+    let cfg = git.run_args(&["config", "--local", "--get", "core.hooksPath"]);
+    assert_eq!(cfg.out.trim(), policy::HOOKS_PATH);
+
+    // Nothing left to fix on the second pass.
+    assert_eq!(policy::ensure_hooks(&root), policy::HookSetup::default());
 }

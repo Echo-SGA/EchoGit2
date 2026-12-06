@@ -5,6 +5,16 @@ All notable changes to EchoGit2 are documented here. Versions follow
 
 ## [Unreleased]
 
+### Added
+
+- ECHO-MOD protection: when the team's ECHO-MOD repository is open (by its
+  known local path or an `origin` pointing at `Echo-SGA/ECHO-MOD`), direct
+  commits on `main` and pushes to `main` are refused before Git starts, and the
+  Push and Commit buttons are disabled while `main` is checked out. The
+  repository's `.githooks/pre-commit` and `.githooks/pre-push` scripts are
+  restored automatically if missing, and `core.hooksPath` is pointed at
+  `.githooks/` like `SETUP_HOOKS.bat` does.
+
 ### Fixed
 
 - Background/focus refreshes no longer clear the busy indicator of a commit,
