@@ -471,7 +471,11 @@ pub struct EchoApp {
 
     pub diff: DocView,
     pub diff_key: Option<(String, bool, bool, bool)>,
+    /// Increments for every file-diff request; older results are discarded.
+    pub diff_seq: u64,
     pub commit_diff: DocView,
+    /// Increments for every commit-detail request; older results are discarded.
+    pub commit_diff_seq: u64,
     pub conflict_preview: Option<ConflictDoc>,
 
     pub console: Console,
@@ -559,7 +563,9 @@ impl EchoApp {
             amend: false,
             diff: DocView::message("Select a changed file to view its diff.", c_muted()),
             diff_key: None,
+            diff_seq: 0,
             commit_diff: DocView::message("Select a commit to see its details.", c_muted()),
+            commit_diff_seq: 0,
             conflict_preview: None,
             console: Console::default(),
             console_scroll: ListState::default(),
@@ -710,6 +716,14 @@ impl EchoApp {
     // ------------------------------------------------------------ repo handling
 
     pub fn open_repo(&mut self, path: &str, cx: &mut Context<Self>, interactive: bool) {
+        if interactive && (self.busy || self.console.running) {
+            self.toast(
+                "Wait for the current operation to finish before opening another repository",
+                true,
+                cx,
+            );
+            return;
+        }
         let root = match git::resolve_root(path) {
             Some(r) => r,
             None => {
@@ -749,7 +763,16 @@ impl EchoApp {
         self.console.work_dir = root.clone();
         self.console.banner();
         self.head = None;
+        self.status = None;
+        self.status_text.clear();
+        self.change_rows.clear();
+        self.change_offsets.clear();
+        self.changes.scroll = 0.0;
+        self.changes.content_h = 0.0;
+        self.changes.dragging = false;
         self.diff_key = None;
+        self.diff_seq = self.diff_seq.wrapping_add(1);
+        self.commit_diff_seq = self.commit_diff_seq.wrapping_add(1);
         self.sel_change = None;
         self.commits.clear();
         self.sel_commit = None;
@@ -760,6 +783,7 @@ impl EchoApp {
         self.stash.scroll = 0.0;
         self.diff = DocView::message("Select a changed file to view its diff.", c_muted());
         self.commit_diff = DocView::message("Select a commit to see its details.", c_muted());
+        self.conflict_preview = None;
         self.split = -1.0;
         self.set_working(true, Some("Loading repository\u{2026}".into()), cx);
         self.refresh_after_action(cx);
@@ -1099,6 +1123,7 @@ impl EchoApp {
         self.history.scroll = 0.0;
         if self.commits.is_empty() {
             self.sel_commit = None;
+            self.commit_diff_seq = self.commit_diff_seq.wrapping_add(1);
             self.commit_diff.set_message("No commits yet.", c_muted());
             return;
         }
@@ -1119,11 +1144,18 @@ impl EchoApp {
     pub fn show_selected_diff(&mut self, switch_tab: bool, force: bool, cx: &mut Context<Self>) {
         let Some(idx) = self.sel_change else {
             self.diff_key = None;
+            self.diff_seq = self.diff_seq.wrapping_add(1);
             self.diff = DocView::message("Select a changed file on the left to see its diff here.", c_muted());
             return;
         };
-        let Some(row) = self.change_rows.get(idx).cloned() else { return };
-        let ChangeRow::Item { path, staged, untracked, conflicted, .. } = row else { return };
+        let Some(row) = self.change_rows.get(idx).cloned() else {
+            self.diff_seq = self.diff_seq.wrapping_add(1);
+            return;
+        };
+        let ChangeRow::Item { path, staged, untracked, conflicted, .. } = row else {
+            self.diff_seq = self.diff_seq.wrapping_add(1);
+            return;
+        };
         if switch_tab && self.tab != 0 {
             self.tab = 0;
         }
@@ -1135,6 +1167,8 @@ impl EchoApp {
             return;
         }
         self.diff_key = Some(key);
+        self.diff_seq = self.diff_seq.wrapping_add(1);
+        let diff_seq = self.diff_seq;
         let Some(root) = self.repo.clone() else { return };
         let repo_token = self.repo.clone();
         let git = self.ensure_git();
@@ -1166,8 +1200,13 @@ impl EchoApp {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                // A slow diff must not land in a different repository.
-                if this.repo != repo_token || this.sel_change != Some(idx) {
+                // A slow diff must not land in a different repository, on a
+                // different selection at the same index, or after a newer diff
+                // request was issued for the same file.
+                if this.repo != repo_token
+                    || this.sel_change != Some(idx)
+                    || this.diff_seq != diff_seq
+                {
                     return;
                 }
                 match prepared {
@@ -1190,7 +1229,12 @@ impl EchoApp {
     }
 
     pub fn show_commit_diff(&mut self, idx: usize, _force: bool, _switch: bool, cx: &mut Context<Self>) {
-        let Some(c) = self.commits.get(idx).cloned() else { return };
+        let Some(c) = self.commits.get(idx).cloned() else {
+            self.commit_diff_seq = self.commit_diff_seq.wrapping_add(1);
+            return;
+        };
+        self.commit_diff_seq = self.commit_diff_seq.wrapping_add(1);
+        let diff_seq = self.commit_diff_seq;
         let repo_token = self.repo.clone();
         let git = self.ensure_git();
         let hash = c.hash.clone();
@@ -1207,7 +1251,10 @@ impl EchoApp {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.repo != repo_token || this.sel_commit != Some(idx) {
+                if this.repo != repo_token
+                    || this.sel_commit != Some(idx)
+                    || this.commit_diff_seq != diff_seq
+                {
                     return;
                 }
                 match lines {
@@ -1837,18 +1884,24 @@ impl EchoApp {
             let mut done = false;
             while !done {
                 let mut events = Vec::new();
+                let mut terminal = false;
+                let mut disconnected = false;
                 loop {
                     match rx.try_recv() {
                         Ok(ev) => {
-                            let finished = matches!(ev, ConsoleEvent::Finished(_) | ConsoleEvent::Failed(_));
+                            let finished = matches!(
+                                ev,
+                                ConsoleEvent::Finished(_) | ConsoleEvent::Failed(_)
+                            );
                             events.push(ev);
                             if finished {
+                                terminal = true;
                                 break;
                             }
                         }
                         Err(std::sync::mpsc::TryRecvError::Empty) => break,
                         Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                            done = true;
+                            disconnected = true;
                             break;
                         }
                     }
@@ -1873,6 +1926,21 @@ impl EchoApp {
                         cx.notify();
                     });
                 }
+                if !terminal && disconnected {
+                    // The sender vanished without a Finished/Failed event.
+                    // Release the console instead of leaving it stuck as running.
+                    let _ = this.update(cx, |this, cx| {
+                        if this.console.running {
+                            this.finish_console(-1, cx);
+                            cx.notify();
+                        }
+                    });
+                    done = true;
+                } else if terminal {
+                    // Finished/Failed is terminal; any late chunks from a
+                    // detached child are dropped with the receiver.
+                    done = true;
+                }
                 if done {
                     break;
                 }
@@ -1889,7 +1957,10 @@ impl EchoApp {
         }
         self.console.running = false;
         self.console.pid = None;
-        *self.console.stdin.lock().unwrap() = None;
+        match self.console.stdin.lock() {
+            Ok(mut slot) => *slot = None,
+            Err(poisoned) => *poisoned.into_inner() = None,
+        }
         self.console.finish_stream();
         if !self.console.lines.last().map(|l| l.runs.is_empty()).unwrap_or(true) {
             self.console.new_line();
@@ -2189,6 +2260,8 @@ impl EchoApp {
                 }
                 "3" => {
                     self.tab = 2;
+                    self.focus = Focus::Console;
+                    self.update_suggestions();
                     cx.notify();
                     return true;
                 }

@@ -5,6 +5,31 @@ All notable changes to EchoGit2 are documented here. Versions follow
 
 ## [Unreleased]
 
+## [1.7.1] - 2026-12-14
+
+### Fixed
+
+- `Ctrl+3` now focuses the Console input (and refreshes suggestions) instead of
+  only switching to the Console tab.
+- Console commands now report `Finished` only after stdout/stderr have drained.
+  Late output can no longer appear after the completion line or leak into the
+  next command, and an unexpectedly closed event channel releases the console
+  instead of leaving it stuck as running.
+- Diff and commit-detail requests are generation-checked, so a slow background
+  Git process cannot overwrite the diff for a newer selection or repository.
+- Switching repositories clears the previous status and changed-file rows
+  immediately; if the new repository's status query fails, stale files from the
+  old repository are no longer shown or actionable. Interactive repository
+  switching is also refused while a Git operation or console command is running.
+- The conflict resolver's binary/deleted whole-file buttons are enabled when
+  the corresponding side exists, Ctrl+S no longer silently closes them without
+  resolving, a staging failure keeps the window open with the error, and
+  closing/cancelling an unresolved file no longer shows a "Conflict resolved"
+  toast. Moving the caret no longer marks the document as edited.
+- Discarding an untracked symlink removes the link instead of recursively
+  deleting the directory it points at, and malformed status/console input can no
+  longer panic on slicing or a poisoned stdin lock.
+
 ## [1.7.0] - 2026-12-07
 
 ### Added

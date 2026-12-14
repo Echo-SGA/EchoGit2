@@ -2,7 +2,9 @@
 
 use std::io::Write;
 use std::process::{ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use crate::theme;
 use crate::ui::TextEdit;
@@ -472,7 +474,10 @@ impl Console {
     }
 
     pub fn send_stdin(&mut self, line: &str) {
-        let mut guard = self.stdin.lock().unwrap();
+        let mut guard = match self.stdin.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
         if let Some(pipe) = guard.as_mut() {
             let _ = pipe.write_all(format!("{line}\r\n").as_bytes());
             let _ = pipe.flush();
@@ -598,10 +603,20 @@ fn spawn_stream(
     };
     let pid = child.id();
     if let Some(pipe) = child.stdin.take() {
-        *stdin.lock().unwrap() = Some(pipe);
+        match stdin.lock() {
+            Ok(mut slot) => *slot = Some(pipe),
+            Err(poisoned) => *poisoned.into_inner() = Some(pipe),
+        }
     }
+    // Track how many output readers are still running. The waiter below must
+    // not announce `Finished` while a reader can still deliver chunks, or Git
+    // output can land after the console already printed its final status line
+    // (or even after the next command started).
+    let readers = Arc::new(AtomicUsize::new(0));
     let out_tx = tx.clone();
     if let Some(mut so) = child.stdout.take() {
+        readers.fetch_add(1, Ordering::AcqRel);
+        let done = readers.clone();
         std::thread::spawn(move || {
             use std::io::Read;
             let mut buf = [0u8; 2048];
@@ -615,10 +630,13 @@ fn spawn_stream(
                     }
                 }
             }
+            done.fetch_sub(1, Ordering::AcqRel);
         });
     }
     let err_tx = tx.clone();
     if let Some(mut se) = child.stderr.take() {
+        readers.fetch_add(1, Ordering::AcqRel);
+        let done = readers.clone();
         std::thread::spawn(move || {
             use std::io::Read;
             let mut buf = [0u8; 2048];
@@ -632,14 +650,22 @@ fn spawn_stream(
                     }
                 }
             }
+            done.fetch_sub(1, Ordering::AcqRel);
         });
     }
     std::thread::spawn(move || {
-        let _ = tx.send(ConsoleEvent::StdoutDone);
         let code = match child.wait() {
             Ok(status) => status.code().unwrap_or(-1),
             Err(_) => -1,
         };
+        // Normally both pipes hit EOF immediately after the process exits. If
+        // a detached grandchild inherited a pipe, do not hang forever waiting
+        // for it: after a short drain window the UI stops listening anyway.
+        let deadline = Instant::now() + Duration::from_millis(500);
+        while readers.load(Ordering::Acquire) > 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let _ = tx.send(ConsoleEvent::StdoutDone);
         let _ = tx.send(ConsoleEvent::Finished(code));
     });
     (rx, pid)

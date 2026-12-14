@@ -336,6 +336,46 @@ fn console_spawn_git_runs_without_shell() {
 }
 
 #[test]
+fn console_finished_is_sent_after_every_output_chunk() {
+    let stdin = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let dir = std::env::temp_dir();
+    let (rx, _pid) = crate::console::spawn_command(
+        "for /L %i in (1,1,3000) do @echo 0123456789abcdefghijklmnopqrstuvwxyz%i",
+        &dir.to_string_lossy(),
+        stdin,
+    );
+    let mut chunks = 0usize;
+    let mut finished = false;
+    let mut chunk_after_finished = false;
+    loop {
+        match rx.recv_timeout(std::time::Duration::from_secs(15)) {
+            Ok(crate::console::ConsoleEvent::Chunk(_, _)) => {
+                if finished {
+                    chunk_after_finished = true;
+                }
+                chunks += 1;
+            }
+            Ok(crate::console::ConsoleEvent::Finished(code)) => {
+                assert_eq!(code, 0);
+                finished = true;
+            }
+            Ok(crate::console::ConsoleEvent::Failed(err)) => panic!("spawn failed: {err}"),
+            Ok(crate::console::ConsoleEvent::StdoutDone) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                panic!("timed out waiting for console command");
+            }
+        }
+    }
+    assert!(finished, "console command never reported Finished");
+    assert!(chunks > 0, "console command produced no output");
+    assert!(
+        !chunk_after_finished,
+        "output arrived after the console command was marked finished"
+    );
+}
+
+#[test]
 fn console_redacts_embedded_credentials() {
     assert_eq!(
         redact_command("git clone https://user:secret@host/repo.git"),

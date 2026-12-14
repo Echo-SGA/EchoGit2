@@ -334,7 +334,11 @@ impl ResolverView {
 
     fn try_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.text_mode() {
-            self.finish(window, cx);
+            // Binary and deleted conflicts are resolved by picking a whole
+            // file version; saving text would have nothing to write.
+            self.status_color = c_red();
+            self.status_text = "Pick a file version with the buttons above.".into();
+            cx.notify();
             return;
         }
         self.sync_from_editor();
@@ -366,6 +370,8 @@ impl ResolverView {
             if !s.ok() {
                 self.status_color = c_yellow();
                 self.status_text = format!("Saved, but staging failed: {}", s.text());
+                cx.notify();
+                return;
             }
         }
         self.finish(window, cx);
@@ -384,7 +390,8 @@ impl ResolverView {
             cx.notify();
             return;
         }
-        self.finish(window, cx);
+        // Closing without resolving is not a resolution.
+        self.close_without_saving(window, cx);
     }
 }
 
@@ -421,8 +428,12 @@ impl Render for ResolverView {
         };
         let text_mode = self.text_mode();
         let has = !self.doc.regions.is_empty();
-        let cur_enabled = text_mode && self.doc.current_side_exists && has;
-        let inc_enabled = text_mode && self.doc.incoming_side_exists && has;
+        // In text mode a side can only be accepted while a conflict region is
+        // present. Binary/deleted conflicts have no regions, so their
+        // whole-file buttons depend only on whether that side exists.
+        let side_ready = !text_mode || has;
+        let cur_enabled = side_ready && self.doc.current_side_exists;
+        let inc_enabled = side_ready && self.doc.incoming_side_exists;
         let both_enabled = text_mode && has && self.doc.current_side_exists && self.doc.incoming_side_exists;
         let del_visible = self.doc.mode == DocMode::Deleted || !self.doc.current_side_exists || !self.doc.incoming_side_exists;
         let can_save = text_mode && !self.too_big();
@@ -918,11 +929,14 @@ impl Render for ResolverView {
                     _ => {}
                 }
                 if this.text_mode() && !this.too_big() {
+                    let before = this.editor.text.clone();
                     TextEdit::edit_key_pub(&mut this.editor, &ev.keystroke, cx);
-                    this.user_edited = true;
-                    this.dirty = true;
-                    this.sync_from_editor();
-                    this.update_status();
+                    if this.editor.text != before {
+                        this.user_edited = true;
+                        this.dirty = true;
+                        this.sync_from_editor();
+                        this.update_status();
+                    }
                     cx.notify();
                 }
             }))

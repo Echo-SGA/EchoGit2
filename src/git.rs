@@ -428,7 +428,7 @@ impl GitClient {
             let mut kind_chars = t.chars();
             let kind = kind_chars.next().unwrap_or(' ');
             if kind == '#' {
-                let body = &t[2..];
+                let Some(body) = t.get(2..) else { continue };
                 if let Some(rest) = body.strip_prefix("branch.head ") {
                     st.branch = rest.to_string();
                     if st.branch == "(detached)" {
@@ -450,8 +450,9 @@ impl GitClient {
                 continue;
             }
             if kind == '?' {
+                let Some(path) = t.get(2..) else { continue };
                 st.items.push(ChangeItem {
-                    path: t[2..].to_string(),
+                    path: path.to_string(),
                     x: '?',
                     y: '?',
                     ..Default::default()
@@ -705,7 +706,15 @@ impl GitClient {
     pub fn discard(&self, item: &ChangeItem) -> GitResult {
         if item.untracked() {
             let full = Path::new(&self.repo_path).join(&item.path);
-            let res = if full.is_dir() {
+            // Use symlink_metadata so deleting an untracked symlink removes the
+            // link itself instead of recursing into its target directory.
+            let meta = match std::fs::symlink_metadata(&full) {
+                Ok(meta) => meta,
+                Err(e) => {
+                    return GitResult { code: -1, err: e.to_string(), ..Default::default() };
+                }
+            };
+            let res = if meta.is_dir() {
                 std::fs::remove_dir_all(&full)
             } else {
                 std::fs::remove_file(&full)
